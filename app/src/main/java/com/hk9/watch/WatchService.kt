@@ -326,6 +326,15 @@ class WatchService : Service() {
             }
         }
 
+        override fun onReadRemoteRssi(g: BluetoothGatt, rssi: Int, status: Int) {
+            main.post {
+                if (g === gatt && status == BluetoothGatt.GATT_SUCCESS) {
+                    lastRx = System.currentTimeMillis()
+                    linkRssi = rssi
+                }
+            }
+        }
+
         override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) {
             main.post {
                 WatchState.log("MTU $mtu")
@@ -430,7 +439,9 @@ class WatchService : Service() {
             // WearFit Pro: say hello ~200 ms after notifications, then sync once the watch answers
             // (or after 2 s, in case this firmware doesn't answer).
             handshakeDone = false
-            WatchState.set { it.copy(awaitingWatchConfirm = true) }
+            askedAsNew = false
+            // Only a brand-new pairing makes the watch ask; a remembered one connects silently.
+            WatchState.set { it.copy(awaitingWatchConfirm = prefs.handshakeType == 0) }
             main.postDelayed({
                 send(Protocol.connectRequest(prefs.handshakeType, Build.MODEL ?: "android", prefs.userId), "Handshake")
             }, 250)
@@ -442,6 +453,8 @@ class WatchService : Service() {
     }
 
     private var handshakeDone = false
+    /** Already fell back to "new device" pairing on this connection (only once). */
+    private var askedAsNew = false
 
     private fun finishHandshake(why: String) {
         if (handshakeDone) return
@@ -590,28 +603,51 @@ class WatchService : Service() {
 
     // ---------- link watchdog ----------
     private var lastRx = 0L
+    private var linkRssi = 0
     private var pinged = 0L
 
-    /** Every minute: if the watch has been silent for 3 min, ping it; no answer in 20 s = reconnect. */
+    /** Missed link checks in a row. */
+    private var probeMisses = 0
+
+    /**
+     * Every 30 s. If the watch has been quiet for 3 minutes, check the Bluetooth link itself
+     * (signal-strength read, answered by the radio, not the watch app). A quiet watch is normal,
+     * so we only reconnect when two link checks in a row get no answer at all. Reconnecting
+     * for nothing made the watch show its pairing question again and again.
+     */
     private val watchdog = object : Runnable {
         override fun run() {
             val now = System.currentTimeMillis()
             if (WatchState.ui.value.conn == Conn.CONNECTED && wantConnected) {
                 if (pinged > 0 && lastRx < pinged && now - pinged > 20_000) {
-                    WatchState.log("Watch stopped answering – reconnecting")
-                    pinged = 0
-                    closeGatt()
-                    WatchState.set { it.copy(conn = Conn.DISCONNECTED, measuringHr = false) }
-                    updateNotif("Reconnecting…")
-                    reconnectDelay = 2000L
-                    scheduleReconnect()
+                    probeMisses++
+                    if (probeMisses >= 2) {
+                        WatchState.log("Bluetooth link is gone – reconnecting")
+                        pinged = 0; probeMisses = 0
+                        closeGatt()
+                        WatchState.set { it.copy(conn = Conn.DISCONNECTED, measuringHr = false) }
+                        updateNotif("Reconnecting…")
+                        reconnectDelay = 2000L
+                        scheduleReconnect()
+                    } else {
+                        pinged = now
+                        probeLink()
+                    }
                 } else if (now - lastRx > 3 * 60_000L && pinged == 0L) {
                     pinged = now
-                    send(Protocol.batteryRequest())
-                } else if (lastRx >= pinged) pinged = 0
+                    probeLink()
+                } else if (lastRx >= pinged) { pinged = 0; probeMisses = 0 }
             }
             main.postDelayed(this, 30_000)
         }
+    }
+
+    /** Ask the radio for signal strength; any answer proves the link is alive. */
+    private fun probeLink() {
+        val g = gatt ?: return
+        val ok = try { g.readRemoteRssi() } catch (_: SecurityException) { false }
+        // Busy with another Bluetooth job: that also means the link is working, try later.
+        if (!ok) { pinged = 0 }
     }
 
     private fun onPacket(uuid: UUID, value: ByteArray) {
@@ -650,10 +686,24 @@ class WatchService : Service() {
             }
             is Protocol.Report.ConnectAccepted ->
                 if (r.code == 2) {
-                    WatchState.set { it.copy(awaitingWatchConfirm = true) }
-                    WatchState.log("⚠ Watch refused the connection (E0 02). Tap Connect / ✓ on the watch screen when it asks.")
+                    if (prefs.handshakeType == 1 && !askedAsNew) {
+                        // The watch forgot us (e.g. after a reset): pair as new once, it will ask on screen.
+                        askedAsNew = true
+                        prefs.handshakeType = 0
+                        WatchState.log("Watch doesn't remember this phone – asking it to pair again")
+                        send(Protocol.connectRequest(0, Build.MODEL ?: "android", prefs.userId), "Handshake")
+                    } else {
+                        WatchState.set { it.copy(awaitingWatchConfirm = true) }
+                        WatchState.log("⚠ Watch refused the connection (E0 02). Tap Connect / ✓ on the watch screen when it asks.")
+                    }
+                } else {
+                    if (prefs.handshakeType == 0) {
+                        // Remember the pairing: next time we reconnect as "already bound" = no prompt on the watch.
+                        prefs.handshakeType = 1
+                        WatchState.log("Watch paired – it won't ask again on reconnect")
+                    }
+                    finishHandshake("watch accepted (code ${r.code})")
                 }
-                else finishHandshake("watch accepted (code ${r.code})")
             is Protocol.Report.HealthSample -> {
                 val t = r.time.timeInMillis
                 WatchState.addSample(Sample(t, r.steps.takeIf { it > 0 }, r.bpm))
@@ -822,11 +872,21 @@ class WatchService : Service() {
             if (lastRx >= start) {
                 WatchState.set { it.copy(syncing = false, syncNote = "Synced ✓", lastSync = System.currentTimeMillis()) }
             } else if (wantConnected) {
-                WatchState.log("Sync: no answer from the watch – reconnecting")
-                WatchState.set { it.copy(syncing = false, syncNote = "Watch didn't answer – reconnecting…", conn = Conn.DISCONNECTED) }
-                closeGatt()
-                reconnectDelay = 2000L
-                scheduleReconnect()
+                // No reply yet. Check the Bluetooth link before doing anything drastic.
+                val probeAt = System.currentTimeMillis()
+                probeLink()
+                main.postDelayed({
+                    if (lastRx >= probeAt) {
+                        WatchState.log("Sync: watch is connected but didn't reply – not reconnecting")
+                        WatchState.set { it.copy(syncing = false, syncNote = "Watch is connected but didn't reply – wake the watch and try again") }
+                    } else if (wantConnected && WatchState.ui.value.conn == Conn.CONNECTED) {
+                        WatchState.log("Sync: Bluetooth link is gone – reconnecting")
+                        WatchState.set { it.copy(syncing = false, syncNote = "Connection lost – reconnecting…", conn = Conn.DISCONNECTED) }
+                        closeGatt()
+                        reconnectDelay = 2000L
+                        scheduleReconnect()
+                    } else WatchState.set { it.copy(syncing = false) }
+                }, 3000)
             } else WatchState.set { it.copy(syncing = false) }
         }, 8000)
     }

@@ -926,7 +926,7 @@ private fun AdvancedPage(prefs: Prefs, onBack: () -> Unit) {
                     FilterChip(selected = hsType == 0, onClick = { hsType = 0; prefs.handshakeType = 0 }, label = { Text("New device") })
                     FilterChip(selected = hsType == 1, onClick = { hsType = 1; prefs.handshakeType = 1 }, label = { Text("Already bound") })
                 }
-                Hint("After changing these, Disconnect and Connect again on the Device page.")
+                Hint("The app switches to \"Already bound\" by itself once the watch accepts, so reconnects don't ask again. After changing these, Disconnect and Connect again.")
             }
         }
         if (st.features != null) item {
