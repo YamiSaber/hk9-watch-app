@@ -47,7 +47,9 @@ class WatchService : Service() {
         const val ACTION_CONNECT = "connect"
         const val ACTION_STOP = "stop"
         const val ACTION_SCAN = "scan"
-        private const val CHANNEL = "hk9_conn"
+        private const val CHANNEL = "hk9_status"      // silent, minimised status notification
+        const val ACTION_SYNC = "sync"
+        const val ACTION_FIND = "find"
         private const val NOTIF_ID = 1
 
         fun start(ctx: Context, action: String = ACTION_CONNECT) {
@@ -107,6 +109,8 @@ class WatchService : Service() {
         when (intent?.action) {
             ACTION_STOP -> { disconnect(); stopSelf(); return START_NOT_STICKY }
             ACTION_SCAN -> startScan()
+            ACTION_SYNC -> syncAll()
+            ACTION_FIND -> findWatch()
             // The Connect button always starts a fresh connection unless we're properly connected.
             else -> if (WatchState.ui.value.conn != Conn.CONNECTED) { reconnectDelay = 2000L; failures = 0; connectSaved() }
         }
@@ -129,8 +133,12 @@ class WatchService : Service() {
 
     private fun createChannel() {
         val nm = getSystemService(NotificationManager::class.java)
+        try { nm.deleteNotificationChannel("hk9_conn") } catch (_: Exception) {}   // old, louder channel
         nm.createNotificationChannel(
-            NotificationChannel(CHANNEL, "Watch connection", NotificationManager.IMPORTANCE_LOW)
+            NotificationChannel(CHANNEL, "Watch status", NotificationManager.IMPORTANCE_MIN).apply {
+                description = "Keeps the watch connected. Shown small and silent at the bottom of your notifications."
+                setShowBadge(false)
+            }
         )
     }
 
@@ -138,12 +146,23 @@ class WatchService : Service() {
         val open = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE
         )
+        fun action(a: String, req: Int) = PendingIntent.getService(this, req,
+            Intent(this, WatchService::class.java).setAction(a), PendingIntent.FLAG_IMMUTABLE)
+        val st = WatchState.ui.value
         return NotificationCompat.Builder(this, CHANNEL)
-            .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+            .setSmallIcon(R.drawable.ic_stat_watch)
             .setContentTitle(prefs.deviceName ?: "HK9 Watch")
             .setContentText(text)
+            .setSubText(st.battery?.let { "$it%" })
             .setOngoing(true)
+            .setSilent(true)
+            .setShowWhen(false)
+            .setPriority(NotificationCompat.PRIORITY_MIN)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setColor(0xFF4FC3F7.toInt())
             .setContentIntent(open)
+            .addAction(0, "Sync", action(ACTION_SYNC, 1))
+            .addAction(0, "Find watch", action(ACTION_FIND, 2))
             .build()
     }
 
@@ -655,7 +674,7 @@ class WatchService : Service() {
                 if (r.charging && !r.full) main.postDelayed(chargePoll, 2 * 60_000L)
                 WatchState.logBattery(prefs, r.percent, r.charging)
                 chargingSince = if (r.charging) (if (chargingSince == 0L) System.currentTimeMillis() else chargingSince) else 0L
-                updateNotif("Connected · battery ${if (r.full) 100 else r.percent}%${if (r.charging) " ⚡" else ""}")
+                updateNotif(if (r.charging) (if (r.full) "Connected · fully charged" else "Connected · charging") else "Connected")
             }
             is Protocol.Report.HeartRate -> {
                 if (r.bpm != null) {

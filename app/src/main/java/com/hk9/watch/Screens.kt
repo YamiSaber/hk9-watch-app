@@ -2,6 +2,7 @@ package com.hk9.watch
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -768,7 +769,7 @@ fun PulseDot(color: Color) {
     val scale by t.animateFloat(0.6f, 1.15f, androidx.compose.animation.core.infiniteRepeatable(
         androidx.compose.animation.core.tween(600), androidx.compose.animation.core.RepeatMode.Reverse), label = "s")
     Box(Modifier.padding(end = 12.dp).size(28.dp), contentAlignment = Alignment.Center) {
-        Box(Modifier.size((22 * scale).dp).background(color.copy(alpha = 0.25f), androidx.compose.foundation.shape.CircleShape))
+        Box(Modifier.size((22f * scale).dp).background(color.copy(alpha = 0.25f), androidx.compose.foundation.shape.CircleShape))
         Box(Modifier.size(10.dp).background(color, androidx.compose.foundation.shape.CircleShape))
     }
 }

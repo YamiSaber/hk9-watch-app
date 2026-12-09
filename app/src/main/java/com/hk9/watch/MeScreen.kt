@@ -31,6 +31,8 @@ fun MeScreen(prefs: Prefs) {
     var celsius by remember { mutableStateOf(prefs.celsius) }
     var boot by remember { mutableStateOf(prefs.startOnBoot) }
     var confirmClear by remember { mutableStateOf(false) }
+    var askKind by remember { mutableStateOf<String?>(null) }
+    var askText by remember { mutableStateOf("") }
     var hideOdd by remember { mutableStateOf(prefs.hideSuspicious) }
     val upd by Updater.state.collectAsStateWithLifecycle()
     val ctx = LocalContext.current
@@ -124,6 +126,15 @@ fun MeScreen(prefs: Prefs) {
             }
         }
 
+        Section("Help & feedback") {
+            Hint("These open the app's GitHub page with everything filled in, where Claude reads it. Tap \"Create\" there to send. The page is public, so personal details are removed from the log.")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = { askKind = "log"; askText = "" }, Modifier.weight(1f)) { Text("Send log") }
+                OutlinedButton(onClick = { askKind = "problem"; askText = "" }, Modifier.weight(1f)) { Text("Report problem") }
+            }
+            OutlinedButton(onClick = { askKind = "idea"; askText = "" }, Modifier.fillMaxWidth()) { Text("Ask for a feature") }
+        }
+
         Section("Tips") {
             Hint("• If the watch keeps disconnecting, allow \"Run in background\" above and keep Battery saver on.")
             Hint("• First connection: tap Connect / ✓ on the watch when it asks.")
@@ -138,6 +149,25 @@ fun MeScreen(prefs: Prefs) {
             Hint("Built for the HK9 Ultra 2 (WearFit Pro protocol). Weather by Open-Meteo.")
         }
         Spacer(Modifier.height(28.dp))
+    }
+
+    askKind?.let { kind ->
+        AlertDialog(
+            onDismissRequest = { askKind = null },
+            title = { Text(when (kind) { "log" -> "Send log"; "idea" -> "Ask for a feature"; else -> "Report a problem" }) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(when (kind) {
+                        "log" -> "What were you doing just now? (for example: tapped Measure, nothing happened)"
+                        "idea" -> "What would you like the app to do?"
+                        else -> "What went wrong?"
+                    }, fontSize = 14.sp)
+                    OutlinedTextField(askText, { askText = it }, minLines = 3, modifier = Modifier.fillMaxWidth())
+                }
+            },
+            confirmButton = { TextButton(onClick = { Feedback.open(ctx, kind, askText.trim()); askKind = null }) { Text("Continue") } },
+            dismissButton = { TextButton(onClick = { askKind = null }) { Text("Cancel") } }
+        )
     }
 
     if (confirmClear) AlertDialog(

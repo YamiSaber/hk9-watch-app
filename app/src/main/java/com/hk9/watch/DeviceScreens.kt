@@ -956,6 +956,9 @@ private fun AdvancedPage(prefs: Prefs, onBack: () -> Unit) {
                     }) { Text("Share log") }
                     TextButton(onClick = { showServices = !showServices }) { Text(if (showServices) "Hide" else "Services") }
                 }
+                Button(onClick = { Feedback.open(ctx, "log") }, modifier = Modifier.fillMaxWidth()) { Text("Send log to Claude (GitHub)") }
+                Row {
+                }
             }
         }
         if (showServices) items(st.services) { line ->
