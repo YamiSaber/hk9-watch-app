@@ -671,7 +671,15 @@ class WatchService : Service() {
                 }
             }
             is Protocol.Report.StepsTotal -> WatchState.set { it.copy(steps = r.steps) }
-            is Protocol.Report.Spo2 -> WatchState.set { it.copy(spo2 = r.value) }
+            is Protocol.Report.Spo2 -> {
+                WatchState.set { it.copy(spo2 = r.value) }
+                if (WatchState.ui.value.measuringSpo2 && r.value in 70..100) {
+                    // A result arrived: finish right away and save it.
+                    main.removeCallbacks(spo2Tick); send(Protocol.spo2Single(false))
+                    WatchState.addSample(Sample(System.currentTimeMillis(), null, null, spo2 = r.value))
+                    WatchState.set { it.copy(measuringSpo2 = false, spo2SecondsLeft = 0, spo2Note = "Result: ${r.value}% – saved.") }
+                }
+            }
             is Protocol.Report.Firmware -> WatchState.set { it.copy(firmware = r.version) }
             is Protocol.Report.DeviceInfo -> {
                 WatchState.log("Watch features: ${r.summary()}")
@@ -848,6 +856,17 @@ class WatchService : Service() {
 
     /** Download the forecast (background thread) and send it to the watch. */
     fun refreshWeather(onDone: ((String?) -> Unit)? = null) {
+        if (prefs.weatherAuto) {
+            Weather.locate(this) { place ->
+                if (place != null) {
+                    prefs.weatherCity = place.name; prefs.weatherLat = place.lat.toFloat(); prefs.weatherLon = place.lon.toFloat()
+                }
+                fetchWeatherNow(onDone)
+            }
+        } else fetchWeatherNow(onDone)
+    }
+
+    private fun fetchWeatherNow(onDone: ((String?) -> Unit)?) {
         val city = prefs.weatherCity ?: run { onDone?.invoke("Set your city first (Device → Weather)."); return }
         val lat = prefs.weatherLat.toDouble(); val lon = prefs.weatherLon.toDouble()
         Thread {
@@ -958,7 +977,35 @@ class WatchService : Service() {
         }
     }
 
-    fun measureSpo2() = send(Protocol.spo2Single(true), "Blood oxygen")
+    // ---------- blood oxygen: one 40-second measurement with a countdown ----------
+    private var spo2Start = 0L
+    private val SPO2_SECONDS = 40
+
+    fun measureSpo2(on: Boolean = true) {
+        main.removeCallbacks(spo2Tick)
+        if (!on) { send(Protocol.spo2Single(false)); WatchState.set { it.copy(measuringSpo2 = false, spo2Note = "Stopped.") }; return }
+        if (!send(Protocol.spo2Single(true), "Blood oxygen")) { WatchState.set { it.copy(spo2Note = "Watch not connected.") }; return }
+        spo2Start = System.currentTimeMillis()
+        WatchState.set { it.copy(measuringSpo2 = true, spo2SecondsLeft = SPO2_SECONDS, spo2Note = null, spo2 = null) }
+        main.postDelayed(spo2Tick, 1000)
+    }
+
+    private val spo2Tick = object : Runnable {
+        override fun run() {
+            if (!WatchState.ui.value.measuringSpo2) return
+            val gone = ((System.currentTimeMillis() - spo2Start) / 1000).toInt()
+            val left = SPO2_SECONDS - gone
+            if (gone > 0 && gone % 10 == 0) fetchActivity()     // some firmwares only save the result
+            if (left <= 0) {
+                send(Protocol.spo2Single(false))
+                WatchState.set { it.copy(measuringSpo2 = false, spo2SecondsLeft = 0,
+                    spo2Note = if (it.spo2 != null) "Result: ${it.spo2}%" else "No reading from the watch. Try measuring on the watch – the result appears here after sync.") }
+                return
+            }
+            WatchState.set { it.copy(spo2SecondsLeft = left) }
+            main.postDelayed(this, 1000)
+        }
+    }
 
     fun cameraMode(on: Boolean) = send(Protocol.cameraMode(on), if (on) "Camera mode ON" else "Camera mode OFF")
 

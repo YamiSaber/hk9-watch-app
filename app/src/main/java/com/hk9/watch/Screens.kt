@@ -2,6 +2,7 @@ package com.hk9.watch
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -715,6 +716,7 @@ private fun MeasureCard(st: UiState, metric: Int) {
         when (metric) {
             1 -> {
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (st.measuringHr) PulseDot(HeartColor)
                     Column(Modifier.weight(1f)) {
                         Text(when {
                             st.measuringHr && st.heartRate == null -> "Measuring…"
@@ -728,10 +730,24 @@ private fun MeasureCard(st: UiState, metric: Int) {
                     }
                 }
             }
-            2 -> Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(st.spo2?.let { "$it%" } ?: "–", fontSize = 22.sp, fontWeight = FontWeight.Bold,
-                    color = OxygenColor, modifier = Modifier.weight(1f))
-                OutlinedButton(onClick = { svc()?.measureSpo2() }, enabled = st.spo2Supported != false) { Text("Measure") }
+            2 -> {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (st.measuringSpo2) PulseDot(OxygenColor)
+                    Column(Modifier.weight(1f)) {
+                        Text(when {
+                            st.measuringSpo2 && st.spo2 == null -> "Measuring…"
+                            st.spo2 != null -> "${st.spo2}%"
+                            else -> "–"
+                        }, fontSize = 22.sp, fontWeight = FontWeight.Bold, color = OxygenColor)
+                        if (st.measuringSpo2) Hint("${st.spo2SecondsLeft} s left · keep your arm still")
+                    }
+                    Button(onClick = { svc()?.measureSpo2(!st.measuringSpo2) }, enabled = st.spo2Supported != false) {
+                        Text(if (st.measuringSpo2) "Stop" else "Start")
+                    }
+                }
+                if (st.measuringSpo2) LinearProgressIndicator(progress = { 1f - st.spo2SecondsLeft / 40f },
+                    modifier = Modifier.fillMaxWidth(), color = OxygenColor)
+                st.spo2Note?.let { Hint(it, if (it.startsWith("Result")) Good else Warn) }
             }
             else -> {
                 Text(st.bloodPressure?.let { "$it mmHg" } ?: "–", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = PressureColor)
@@ -742,5 +758,17 @@ private fun MeasureCard(st: UiState, metric: Int) {
             progress = { 1f - st.hrSecondsLeft / 30f }, modifier = Modifier.fillMaxWidth(), color = HeartColor)
         st.hrNote?.let { if (metric == 1) Hint(it, Warn) }
         Hint("Keep the watch snug on your wrist and stay still while measuring.")
+    }
+}
+
+/** A softly pulsing dot so you can see a measurement is running before the first number arrives. */
+@Composable
+fun PulseDot(color: Color) {
+    val t = androidx.compose.animation.core.rememberInfiniteTransition(label = "pulse")
+    val scale by t.animateFloat(0.6f, 1.15f, androidx.compose.animation.core.infiniteRepeatable(
+        androidx.compose.animation.core.tween(600), androidx.compose.animation.core.RepeatMode.Reverse), label = "s")
+    Box(Modifier.padding(end = 12.dp).size(28.dp), contentAlignment = Alignment.Center) {
+        Box(Modifier.size((22 * scale).dp).background(color.copy(alpha = 0.25f), androidx.compose.foundation.shape.CircleShape))
+        Box(Modifier.size(10.dp).background(color, androidx.compose.foundation.shape.CircleShape))
     }
 }

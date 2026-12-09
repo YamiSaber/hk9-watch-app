@@ -58,6 +58,35 @@ object Weather {
         )
     }
 
+    /** The phone's approximate location (no GPS needed). Calls back on the main thread; null if unavailable. */
+    @android.annotation.SuppressLint("MissingPermission")
+    fun locate(ctx: android.content.Context, cb: (Place?) -> Unit) {
+        val main = android.os.Handler(android.os.Looper.getMainLooper())
+        val ok = androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.ACCESS_COARSE_LOCATION) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (!ok) { cb(null); return }
+        val lm = ctx.getSystemService(android.location.LocationManager::class.java)
+        fun finish(loc: android.location.Location?) {
+            if (loc == null) { main.post { cb(null) }; return }
+            Thread {
+                val name = try {
+                    @Suppress("DEPRECATION")
+                    android.location.Geocoder(ctx).getFromLocation(loc.latitude, loc.longitude, 1)?.firstOrNull()
+                        ?.let { it.locality ?: it.subAdminArea ?: it.adminArea }
+                } catch (_: Exception) { null }
+                main.post { cb(Place(name ?: "My location", loc.latitude, loc.longitude)) }
+            }.start()
+        }
+        val last = listOf(android.location.LocationManager.NETWORK_PROVIDER, android.location.LocationManager.PASSIVE_PROVIDER,
+            android.location.LocationManager.GPS_PROVIDER)
+            .mapNotNull { p -> try { lm.getLastKnownLocation(p) } catch (_: Exception) { null } }
+            .maxByOrNull { it.time }
+        if (last != null && System.currentTimeMillis() - last.time < 6 * 3600_000L) { finish(last); return }
+        if (android.os.Build.VERSION.SDK_INT >= 30 && lm.isProviderEnabled(android.location.LocationManager.NETWORK_PROVIDER)) {
+            lm.getCurrentLocation(android.location.LocationManager.NETWORK_PROVIDER, null, ctx.mainExecutor) { finish(it ?: last) }
+        } else finish(last)
+    }
+
     fun describe(code: Int): String = when (code) {
         0 -> "Clear"
         1, 2 -> "Partly cloudy"

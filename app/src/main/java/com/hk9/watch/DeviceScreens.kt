@@ -13,6 +13,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -43,6 +45,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -152,7 +155,7 @@ private fun DeviceHub(prefs: Prefs, open: (String) -> Unit, openFaces: () -> Uni
 
         Section("On the watch") {
             NavRow(Icons.Filled.Palette, RingMove, "Watch faces", "Switch faces · face studio with your photo") { openFaces() }
-            NavRow(Icons.Filled.WbSunny, Warn, "Weather", if (prefs.weatherOn) (prefs.weatherCity ?: "Set your city") else "Off") { open("weather") }
+            NavRow(Icons.Filled.WbSunny, Warn, "Weather", if (prefs.weatherOn) (prefs.weatherCity ?: if (prefs.weatherAuto) "My location" else "Set your city") else "Off") { open("weather") }
             NavRow(Icons.Filled.Brightness6, OxygenColor, "Display & health", "Clock, wake, sleep, hourly checks") { open("display") }
             NavRow(Icons.Filled.PhotoCamera, PressureColor, "Camera remote", "Experimental") { open("camera") }
         }
@@ -184,7 +187,7 @@ private fun WatchHero(st: UiState, prefs: Prefs, modifier: Modifier) {
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.weight(1f).aspectRatio(410f / 494f).clip(RoundedCornerShape(42.dp))
             .background(Color(0xFF3A3F47)).padding(7.dp)) {
-            FacePreview(bg, prefs.faceStyle, FACE_COLORS[prefs.faceColor.coerceIn(0, FACE_COLORS.lastIndex)], st, Modifier.fillMaxSize())
+            FacePreview(bg, lookFrom(prefs), st, Modifier.fillMaxSize())
         }
         // crown and button on the right side of the case
         Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -233,8 +236,25 @@ private fun Page(title: String, onBack: (() -> Unit)?, content: @Composable Colu
 
 // ======================= WATCH FACES =======================
 
-private val FACE_STYLES = listOf("Classic", "Bold", "Minimal")
-private val FACE_COLORS = listOf(Color.White, Color(0xFFFFD54F), Color(0xFF4FC3F7), Color(0xFFFF5C8A), Color(0xFF0B0D10))
+private val FACE_STYLES = listOf("Classic", "Bold", "Minimal", "Analog", "Sport", "Stacked")
+private val FACE_COLORS = listOf(Color.White, Color(0xFFFFD54F), Color(0xFF4FC3F7), Color(0xFFFF5C8A),
+    Color(0xFF9BE15D), Color(0xFFFF8A3D), Color(0xFFB388FF), Color(0xFF0B0D10))
+/** Backgrounds for faces without a photo. */
+private val FACE_PRESETS = listOf(
+    listOf(Color(0xFF1B2A3A), Color(0xFF07090C)),   // Night
+    listOf(Color(0xFF3A1C71), Color(0xFFD76D77)),   // Sunset
+    listOf(Color(0xFF0F3443), Color(0xFF34E89E)),   // Aurora
+    listOf(Color(0xFF232526), Color(0xFF414345)),   // Graphite
+    listOf(Color(0xFF8E2DE2), Color(0xFF4A00E0)),   // Violet
+    listOf(Color(0xFFFF512F), Color(0xFFDD2476)),   // Ember
+    listOf(Color(0xFF000000), Color(0xFF000000)),   // Pure black (best for battery)
+)
+
+data class FaceLook(val style: Int, val color: Color, val preset: Int, val dim: Int, val showDate: Boolean, val showData: Boolean)
+
+private fun lookFrom(prefs: Prefs) = FaceLook(prefs.faceStyle.coerceIn(0, FACE_STYLES.lastIndex),
+    FACE_COLORS[prefs.faceColor.coerceIn(0, FACE_COLORS.lastIndex)], prefs.faceBgPreset.coerceIn(0, FACE_PRESETS.lastIndex),
+    prefs.faceDim, prefs.faceShowDate, prefs.faceShowData)
 
 @Composable
 fun FacesScreen(prefs: Prefs, onBack: (() -> Unit)? = null) {
@@ -242,8 +262,13 @@ fun FacesScreen(prefs: Prefs, onBack: (() -> Unit)? = null) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var face by remember { mutableIntStateOf(prefs.builtInFace) }
-    var style by remember { mutableIntStateOf(prefs.faceStyle) }
-    var color by remember { mutableIntStateOf(prefs.faceColor) }
+    var style by remember { mutableIntStateOf(prefs.faceStyle.coerceIn(0, FACE_STYLES.lastIndex)) }
+    var color by remember { mutableIntStateOf(prefs.faceColor.coerceIn(0, FACE_COLORS.lastIndex)) }
+    var preset by remember { mutableIntStateOf(prefs.faceBgPreset.coerceIn(0, FACE_PRESETS.lastIndex)) }
+    var dim by remember { mutableIntStateOf(prefs.faceDim) }
+    var showDate by remember { mutableStateOf(prefs.faceShowDate) }
+    var showData by remember { mutableStateOf(prefs.faceShowData) }
+    val look = FaceLook(style, FACE_COLORS[color], preset, dim, showDate, showData)
     var bg by remember { mutableStateOf<Bitmap?>(null) }
     val bgFile = remember { File(ctx.filesDir, "face_bg.jpg") }
 
@@ -260,7 +285,7 @@ fun FacesScreen(prefs: Prefs, onBack: (() -> Unit)? = null) {
     Page("Watch faces", onBack) {
         Section("Your design") {
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                FacePreview(bg, style, FACE_COLORS[color], st, Modifier.width(220.dp).aspectRatio(410f / 494f))
+                FacePreview(bg, look, st, Modifier.width(220.dp).aspectRatio(410f / 494f))
             }
         }
         Section("Built-in faces (experimental)") {
@@ -280,20 +305,44 @@ fun FacesScreen(prefs: Prefs, onBack: (() -> Unit)? = null) {
                     Modifier.weight(1f)) { Text(if (bg == null) "Choose photo" else "Change photo") }
                 if (bg != null) OutlinedButton(onClick = { bg = null; bgFile.delete(); prefs.faceBg = null }) { Text("Remove") }
             }
-            Text("Style", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                FACE_STYLES.forEachIndexed { i, s ->
-                    FilterChip(selected = style == i, onClick = { style = i; prefs.faceStyle = i }, label = { Text(s) })
+            Text("Layout", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            // Mini previews of every layout, like the face galleries in Galaxy Wearable and Apple Watch.
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                FACE_STYLES.forEachIndexed { i, name ->
+                    Column(Modifier.clickable { style = i; prefs.faceStyle = i }, horizontalAlignment = Alignment.CenterHorizontally) {
+                        Box(Modifier.border(if (style == i) 3.dp else 0.dp, if (style == i) Accent else Color.Transparent, RoundedCornerShape(16.dp)).padding(3.dp)) {
+                            FacePreview(bg, look.copy(style = i), st, Modifier.width(74.dp).aspectRatio(410f / 494f), mini = true)
+                        }
+                        Text(name, fontSize = 11.sp, color = if (style == i) Accent else MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
             }
-            Text("Time colour", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("Colour", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 FACE_COLORS.forEachIndexed { i, c ->
-                    Box(Modifier.size(34.dp).clip(CircleShape).background(c)
+                    Box(Modifier.size(32.dp).clip(CircleShape).background(c)
                         .border(if (color == i) 3.dp else 1.dp, if (color == i) Accent else MaterialTheme.colorScheme.outline, CircleShape)
                         .clickable { color = i; prefs.faceColor = i })
                 }
             }
+            if (bg == null) {
+                Text("Background", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    FACE_PRESETS.forEachIndexed { i, g ->
+                        Box(Modifier.size(40.dp, 48.dp).clip(RoundedCornerShape(10.dp)).background(Brush.verticalGradient(g))
+                            .border(if (preset == i) 3.dp else 1.dp, if (preset == i) Accent else MaterialTheme.colorScheme.outline, RoundedCornerShape(10.dp))
+                            .clickable { preset = i; prefs.faceBgPreset = i })
+                    }
+                }
+                if (preset == FACE_PRESETS.lastIndex) Hint("Pure black uses the least power on the watch's screen.")
+            } else {
+                Text("Photo darkness: $dim%", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Slider(value = dim.toFloat(), onValueChange = { dim = it.toInt() }, onValueChangeFinished = { prefs.faceDim = dim },
+                    valueRange = 0f..70f)
+                Hint("Darker photo = easier-to-read time.")
+            }
+            SwitchRow("Show date", showDate) { showDate = it; prefs.faceShowDate = it }
+            SwitchRow("Show steps, heart and battery", showData) { showData = it; prefs.faceShowData = it }
             Button(onClick = {}, enabled = false, modifier = Modifier.fillMaxWidth()) { Text("Send to watch – coming in a later update") }
             Hint("Your HK9 uses a custom face file format that isn't public yet. The design is saved, and sending will be added once the format is worked out for your firmware.")
         }
@@ -313,29 +362,80 @@ private fun FaceChip(n: Int, selected: Boolean, modifier: Modifier, onClick: () 
 }
 
 @Composable
-private fun FacePreview(bg: Bitmap?, style: Int, color: Color, st: UiState, modifier: Modifier) {
+private fun FacePreview(bg: Bitmap?, look: FaceLook, st: UiState, modifier: Modifier, mini: Boolean = false) {
     val now = Date()
     val time = SimpleDateFormat("HH:mm", Locale.getDefault()).format(now)
     val date = SimpleDateFormat("EEE d MMM", Locale.getDefault()).format(now)
-    Box(modifier.clip(RoundedCornerShape(38.dp)).background(Color.Black)
-        .border(BorderStroke(5.dp, Color(0xFF2E3238)), RoundedCornerShape(38.dp))) {
-        if (bg != null) Image(bg.asImageBitmap(), contentDescription = "Face background",
-            contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-        else Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF1B2A3A), Color(0xFF07090C)))))
-        when (style) {
-            1 -> Column(Modifier.align(Alignment.BottomStart).padding(18.dp)) {
-                Text(date.uppercase(), color = color, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                Text(time, color = color, fontSize = 52.sp, fontWeight = FontWeight.Black, lineHeight = 52.sp)
-                Text("♥ ${st.heartRate ?: "--"}   👣 ${st.steps ?: "--"}", color = color, fontSize = 11.sp)
+    val k = if (mini) 0.34f else 1f            // scales text for the small gallery previews
+    val color = look.color
+    val radius = if (mini) 14.dp else 38.dp
+    Box(modifier.clip(RoundedCornerShape(radius)).background(Color.Black)
+        .border(BorderStroke(if (mini) 2.dp else 5.dp, Color(0xFF2E3238)), RoundedCornerShape(radius))) {
+        if (bg != null) {
+            Image(bg.asImageBitmap(), contentDescription = "Face background", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = look.dim / 100f)))
+        } else Box(Modifier.fillMaxSize().background(Brush.verticalGradient(FACE_PRESETS[look.preset])))
+        val data = "♥ ${st.heartRate ?: "--"}   👣 ${st.steps ?: "--"}   ${st.battery ?: "--"}%"
+        when (look.style) {
+            1 -> Column(Modifier.align(Alignment.BottomStart).padding((18 * k).dp)) {   // Bold
+                if (look.showDate) Text(date.uppercase(), color = color, fontSize = (12 * k).sp, fontWeight = FontWeight.Bold)
+                Text(time, color = color, fontSize = (52 * k).sp, fontWeight = FontWeight.Black, lineHeight = (52 * k).sp)
+                if (look.showData) Text(data, color = color, fontSize = (11 * k).sp)
             }
-            2 -> Column(Modifier.align(Alignment.TopCenter).padding(top = 26.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(time, color = color, fontSize = 34.sp, fontWeight = FontWeight.Light)
-                Text(date, color = color.copy(alpha = 0.8f), fontSize = 11.sp)
+            2 -> Column(Modifier.align(Alignment.TopCenter).padding(top = (26 * k).dp), horizontalAlignment = Alignment.CenterHorizontally) {   // Minimal
+                Text(time, color = color, fontSize = (34 * k).sp, fontWeight = FontWeight.Light)
+                if (look.showDate) Text(date, color = color.copy(alpha = 0.8f), fontSize = (11 * k).sp)
             }
-            else -> Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(date, color = color, fontSize = 13.sp)
-                Text(time, color = color, fontSize = 48.sp, fontWeight = FontWeight.Bold)
-                Text("${st.steps ?: "--"} steps · ${st.battery ?: "--"}%", color = color, fontSize = 11.sp)
+            3 -> {   // Analog
+                val cal = java.util.Calendar.getInstance()
+                val h = cal.get(java.util.Calendar.HOUR) + cal.get(java.util.Calendar.MINUTE) / 60f
+                val m = cal.get(java.util.Calendar.MINUTE).toFloat()
+                Canvas(Modifier.fillMaxSize().padding((22 * k).dp)) {
+                    val c = center; val r = size.minDimension / 2
+                    for (i in 0 until 12) {
+                        val a = Math.toRadians(i * 30.0 - 90)
+                        val o = androidx.compose.ui.geometry.Offset(c.x + (r * kotlin.math.cos(a)).toFloat(), c.y + (r * kotlin.math.sin(a)).toFloat())
+                        val n = androidx.compose.ui.geometry.Offset(c.x + (r * 0.86f * kotlin.math.cos(a)).toFloat(), c.y + (r * 0.86f * kotlin.math.sin(a)).toFloat())
+                        drawLine(color.copy(alpha = if (i % 3 == 0) 1f else 0.5f), n, o, strokeWidth = (if (i % 3 == 0) 4f else 2f) * k.coerceAtLeast(0.5f))
+                    }
+                    fun hand(angle: Double, len: Float, w: Float, col: Color) {
+                        val a = Math.toRadians(angle - 90)
+                        drawLine(col, c, androidx.compose.ui.geometry.Offset(c.x + (len * kotlin.math.cos(a)).toFloat(), c.y + (len * kotlin.math.sin(a)).toFloat()),
+                            strokeWidth = w, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+                    }
+                    hand(h * 30.0, r * 0.5f, 9f * k.coerceAtLeast(0.4f), color)
+                    hand(m * 6.0, r * 0.78f, 6f * k.coerceAtLeast(0.4f), color)
+                    drawCircle(color, 6f * k.coerceAtLeast(0.5f), c)
+                }
+                if (look.showDate) Text(date, color = color, fontSize = (11 * k).sp,
+                    modifier = Modifier.align(Alignment.TopCenter).padding(top = (40 * k).dp))
+                if (look.showData) Text(data, color = color, fontSize = (10 * k).sp,
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = (40 * k).dp))
+            }
+            4 -> {   // Sport: step ring around the time
+                val goal = 8000f
+                val p = ((st.steps ?: 0) / goal).coerceIn(0f, 1f)
+                Canvas(Modifier.fillMaxSize().padding((26 * k).dp)) {
+                    val sw = 14f * k.coerceAtLeast(0.4f)
+                    drawArc(color.copy(alpha = 0.18f), 0f, 360f, false, style = androidx.compose.ui.graphics.drawscope.Stroke(sw))
+                    drawArc(color, -90f, 360f * p, false, style = androidx.compose.ui.graphics.drawscope.Stroke(sw, cap = androidx.compose.ui.graphics.StrokeCap.Round))
+                }
+                Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
+                    if (look.showDate) Text(date, color = color, fontSize = (11 * k).sp)
+                    Text(time, color = color, fontSize = (40 * k).sp, fontWeight = FontWeight.Bold)
+                    if (look.showData) Text("${st.steps ?: 0} steps", color = color, fontSize = (11 * k).sp)
+                }
+            }
+            5 -> Column(Modifier.align(Alignment.CenterStart).padding(start = (22 * k).dp)) {   // Stacked
+                Text(time.substring(0, 2), color = color, fontSize = (70 * k).sp, fontWeight = FontWeight.Black, lineHeight = (66 * k).sp)
+                Text(time.substring(3, 5), color = color.copy(alpha = 0.75f), fontSize = (70 * k).sp, fontWeight = FontWeight.Black, lineHeight = (66 * k).sp)
+                if (look.showDate) Text(date.uppercase(), color = color, fontSize = (11 * k).sp, fontWeight = FontWeight.SemiBold)
+                if (look.showData) Text(data, color = color, fontSize = (10 * k).sp)
+            }
+            else -> Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {   // Classic
+                if (look.showDate) Text(date, color = color, fontSize = (13 * k).sp)
+                Text(time, color = color, fontSize = (48 * k).sp, fontWeight = FontWeight.Bold)
+                if (look.showData) Text("${st.steps ?: "--"} steps · ${st.battery ?: "--"}%", color = color, fontSize = (11 * k).sp)
             }
         }
     }
@@ -375,6 +475,8 @@ private fun WeatherPage(prefs: Prefs, onBack: () -> Unit) {
     var cityText by remember { mutableStateOf(prefs.weatherCity ?: "") }
     var msg by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
+    var auto by remember { mutableStateOf(prefs.weatherAuto) }
+    val ctx = LocalContext.current
 
     fun update() {
         busy = true; msg = null
@@ -383,13 +485,25 @@ private fun WeatherPage(prefs: Prefs, onBack: () -> Unit) {
         s.refreshWeather { err -> busy = false; msg = err ?: "Updated and sent to the watch." }
     }
 
+    val locPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) update() else { auto = false; prefs.weatherAuto = false; msg = "Location not allowed – type your city instead." }
+    }
+
     Page("Weather", onBack) {
         Section {
             SwitchRow("Show weather on the watch", on, sub = "Experimental · refreshes every 3 hours with a tiny download") {
                 on = it; prefs.weatherOn = it; if (it) update()
             }
-            OutlinedTextField(cityText, { cityText = it }, label = { Text("City") }, singleLine = true,
+            SwitchRow("Use my location", auto, sub = if (auto) "Follows where your phone is (approximate, no GPS)" else "Off – using the city below") {
+                auto = it; prefs.weatherAuto = it
+                if (it) {
+                    if (ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED) update()
+                    else locPerm.launch(android.Manifest.permission.ACCESS_COARSE_LOCATION)
+                }
+            }
+            if (!auto) OutlinedTextField(cityText, { cityText = it }, label = { Text("City") }, singleLine = true,
                 modifier = Modifier.fillMaxWidth())
+            else Hint("Location: ${st.weather?.city ?: prefs.weatherCity ?: "finding…"}")
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Button(onClick = {
                     busy = true; msg = null
@@ -402,7 +516,7 @@ private fun WeatherPage(prefs: Prefs, onBack: () -> Unit) {
                             update()
                         }
                     }
-                }, enabled = !busy) { Text("Set city") }
+                }, enabled = !busy && !auto) { Text("Set city") }
                 OutlinedButton(onClick = { update() }, enabled = !busy) { Text("Update now") }
                 if (busy) CircularProgressIndicator(Modifier.size(22.dp))
             }
@@ -427,7 +541,7 @@ private fun WeatherPage(prefs: Prefs, onBack: () -> Unit) {
         }
         if (st.weatherSupported == false) Hint("Your watch says it doesn't support weather, so it may ignore it.", Warn,
             Modifier.padding(horizontal = 22.dp))
-        Hint("Weather data: Open-Meteo (free, no account). Only the city's coordinates are sent – no location permission needed.",
+        Hint("Weather data: Open-Meteo (free, no account). Only rough coordinates are sent to get the forecast.",
             modifier = Modifier.padding(horizontal = 22.dp, vertical = 6.dp))
     }
 }

@@ -48,6 +48,9 @@ data class UiState(
     val measuringHr: Boolean = false,
     val hrNote: String? = null,
     val hrSecondsLeft: Int = 0,
+    val measuringSpo2: Boolean = false,
+    val spo2SecondsLeft: Int = 0,
+    val spo2Note: String? = null,
     val findingPhone: Boolean = false,
     val protocolFound: Boolean? = null,       // null = not checked yet
     val awaitingWatchConfirm: Boolean = false,

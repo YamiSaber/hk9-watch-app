@@ -98,6 +98,7 @@ class Prefs(context: Context) {
         get() = p.getFloat("w_lon", 0f)
         set(v) = p.edit().putFloat("w_lon", v).apply()
     var celsius by bool("celsius", true)
+    var weatherAuto by bool("weather_auto", true)   // follow the phone's location
 
     // Calls: true = talk through the watch speaker/mic, false = keep audio on the phone
     var callAudioWatch by bool("call_audio_watch", true)
@@ -109,6 +110,10 @@ class Prefs(context: Context) {
         set(v) = p.edit().putString("face_bg", v).apply()
     var faceStyle by int("face_style", 0)
     var faceColor by int("face_color", 0)
+    var faceBgPreset by int("face_preset", 0)      // gradient used when there's no photo
+    var faceDim by int("face_dim", 25)             // % darkening over a photo, for readable text
+    var faceShowDate by bool("face_date", true)
+    var faceShowData by bool("face_data", true)
 
     // History bookmarks (millis), 0 = never synced
     var lastStepSample by long("last_steps", 0L)
