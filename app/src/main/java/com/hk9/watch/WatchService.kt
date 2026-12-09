@@ -659,8 +659,13 @@ class WatchService : Service() {
             }
             is Protocol.Report.HeartRate -> {
                 if (r.bpm != null) {
-                    hrGotLive = true
-                    WatchState.set { it.copy(heartRate = r.bpm, hrNote = null, lastHealthTime = maxOf(it.lastHealthTime, System.currentTimeMillis())) }
+                    if (WatchState.ui.value.measuringHr) {
+                        // Live value during a measurement: just update the one number on screen.
+                        hrGotLive = true
+                        if (r.bpm in 20..250) hrValues.add(r.bpm)
+                        WatchState.set { it.copy(heartRate = r.bpm, hrNote = null) }
+                    }
+                    // Outside a measurement, stray live values are ignored (they made the screen jump).
                 } else if (WatchState.ui.value.measuringHr) {
                     WatchState.set { it.copy(hrNote = "No pulse found – is the watch snug on your wrist?") }
                 }
@@ -686,9 +691,12 @@ class WatchService : Service() {
                 WatchState.addSample(Sample(t, null, r.bpm))
                 if (t > prefs.lastHrSample) prefs.lastHrSample = t
                 if (r.bpm in 20..250) {
-                    // A reading taken while "Measuring…" counts as the live result.
-                    if (WatchState.ui.value.measuringHr && t >= hrStart - 120_000L) hrGotLive = true
-                    showLatest(t) { it.copy(heartRate = r.bpm) }
+                    // A saved reading taken during "Measuring…" counts as the result when there are no live values.
+                    if (WatchState.ui.value.measuringHr && t >= hrStart - 120_000L && hrValues.isEmpty()) {
+                        hrGotLive = true
+                        WatchState.set { it.copy(heartRate = r.bpm) }
+                        finishHr(stoppedByUser = false)
+                    } else if (!WatchState.ui.value.measuringHr) showLatest(t) { it.copy(heartRate = r.bpm) }
                 }
             }
             is Protocol.Report.Spo2Sample -> {
@@ -874,53 +882,78 @@ class WatchService : Service() {
 
     fun findWatch() = send(Protocol.findDevice(), "Find watch")
 
+    // ---------- one heart-rate measurement, like the watch's own (about 30 s) ----------
     private var hrStart = 0L
     private var hrGotLive = false
+    private val hrValues = ArrayList<Int>()
 
     /**
-     * Live heart rate. Different firmwares use different commands, so all known ones are sent.
-     * If the watch sends nothing within 60 s, stop, explain, and pull the watch's own saved readings instead.
+     * Starts or stops a 30-second measurement. Live values from the watch update one number on
+     * screen; at the end the app stops the watch, keeps one result (the median of the last
+     * readings) and saves it. If the watch sends no live values, the app asks for its saved
+     * readings instead and shows the newest one.
      */
     fun measureHeartRate(on: Boolean) {
-        main.removeCallbacks(hrTimeout)
-        send(Protocol.singleHeartRate31(on))
-        send(Protocol.realtimeHeartRate31(on))
-        if (!send(Protocol.realtimeHeartRate(on), if (on) "Heart rate ON" else "Heart rate OFF")) {
+        main.removeCallbacks(hrTick); main.removeCallbacks(hrPoll)
+        if (!on) { finishHr(stoppedByUser = true); return }
+        send(Protocol.singleHeartRate31(true))
+        send(Protocol.realtimeHeartRate31(true))
+        if (!send(Protocol.realtimeHeartRate(true), "Heart rate ON")) {
             WatchState.set { it.copy(hrNote = "Watch not connected.") }
             return
         }
-        if (on) {
-            hrStart = System.currentTimeMillis(); hrGotLive = false
-            WatchState.set { it.copy(measuringHr = true, hrNote = null) }
-            main.postDelayed(hrTimeout, 60_000)
-            // Some firmwares measure but only save the result, so keep asking for new saved readings.
-            main.removeCallbacks(hrPoll); main.postDelayed(hrPoll, 15_000)
-        } else {
-            WatchState.set { it.copy(measuringHr = false) }
-            main.postDelayed({ fetchActivity() }, 1500)
+        hrStart = System.currentTimeMillis(); hrGotLive = false; hrValues.clear()
+        WatchState.set { it.copy(measuringHr = true, hrNote = null, hrSecondsLeft = HR_SECONDS, heartRate = null) }
+        main.postDelayed(hrTick, 1000)
+        main.postDelayed(hrPoll, 10_000)
+    }
+
+    private val HR_SECONDS = 30
+
+    private fun stopHrCommands() {
+        send(Protocol.singleHeartRate31(false)); send(Protocol.realtimeHeartRate31(false)); send(Protocol.realtimeHeartRate(false))
+    }
+
+    /** Counts down once a second; ends the measurement at 0. */
+    private val hrTick = object : Runnable {
+        override fun run() {
+            if (!WatchState.ui.value.measuringHr) return
+            val left = HR_SECONDS - ((System.currentTimeMillis() - hrStart) / 1000).toInt()
+            if (left <= 0) { finishHr(stoppedByUser = false); return }
+            WatchState.set { it.copy(hrSecondsLeft = left) }
+            main.postDelayed(this, 1000)
         }
     }
 
+    /** No live values after 10 s: ask the watch for its saved readings every 10 s instead. */
     private val hrPoll = object : Runnable {
         override fun run() {
-            if (WatchState.ui.value.measuringHr && !hrGotLive) {
+            if (WatchState.ui.value.measuringHr && hrValues.isEmpty()) {
                 fetchActivity()
-                main.postDelayed(this, 15_000)
-            } else if (hrGotLive && WatchState.ui.value.measuringHr) {
-                // Got a result from the saved readings: finish the measurement.
-                send(Protocol.singleHeartRate31(false)); send(Protocol.realtimeHeartRate31(false)); send(Protocol.realtimeHeartRate(false))
-                main.removeCallbacks(hrTimeout)
-                WatchState.set { it.copy(measuringHr = false, hrNote = null) }
+                main.postDelayed(this, 10_000)
             }
         }
     }
 
-    private val hrTimeout = Runnable {
-        if (WatchState.ui.value.measuringHr && !hrGotLive) {
-            send(Protocol.singleHeartRate31(false)); send(Protocol.realtimeHeartRate31(false)); send(Protocol.realtimeHeartRate(false))
-            WatchState.log("Live heart rate: no reply from the watch in 60 s")
-            WatchState.set { it.copy(measuringHr = false,
-                hrNote = "Your watch didn't send a live reading. Measure on the watch (Heart rate app) – the result appears here after sync.") }
+    private fun finishHr(stoppedByUser: Boolean) {
+        main.removeCallbacks(hrTick); main.removeCallbacks(hrPoll)
+        val wasMeasuring = WatchState.ui.value.measuringHr
+        stopHrCommands()
+        if (!wasMeasuring) return
+        val last = hrValues.takeLast(10).sorted()
+        if (last.isNotEmpty()) {
+            val result = last[last.size / 2]
+            WatchState.addSample(Sample(System.currentTimeMillis(), null, result))
+            WatchState.set { it.copy(measuringHr = false, heartRate = result, hrSecondsLeft = 0,
+                hrNote = "Result: $result bpm – saved to your history.",
+                lastHealthTime = maxOf(it.lastHealthTime, System.currentTimeMillis())) }
+            WatchState.log("Heart rate result $result bpm (from ${hrValues.size} readings)")
+        } else if (hrGotLive) {
+            // The watch saved a reading during the measurement (shown already).
+            WatchState.set { it.copy(measuringHr = false, hrSecondsLeft = 0, hrNote = "Result from the watch: ${it.heartRate ?: "–"} bpm.") }
+        } else {
+            WatchState.set { it.copy(measuringHr = false, hrSecondsLeft = 0,
+                hrNote = if (stoppedByUser) "Stopped." else "The watch didn't send a reading. Measure on the watch (Heart rate app) – the result appears here after sync.") }
             fetchActivity()
         }
     }

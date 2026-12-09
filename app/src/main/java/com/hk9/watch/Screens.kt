@@ -42,6 +42,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -714,11 +715,14 @@ private fun MeasureCard(st: UiState, metric: Int) {
         when (metric) {
             1 -> {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(when {
-                        st.measuringHr && st.heartRate == null -> "Measuring…"
-                        st.heartRate != null -> "${st.heartRate} bpm"
-                        else -> "–"
-                    }, fontSize = 22.sp, fontWeight = FontWeight.Bold, color = HeartColor, modifier = Modifier.weight(1f))
+                    Column(Modifier.weight(1f)) {
+                        Text(when {
+                            st.measuringHr && st.heartRate == null -> "Measuring…"
+                            st.heartRate != null -> "${st.heartRate} bpm"
+                            else -> "–"
+                        }, fontSize = 22.sp, fontWeight = FontWeight.Bold, color = HeartColor)
+                        if (st.measuringHr) Hint("${st.hrSecondsLeft} s left · stay still")
+                    }
                     Button(onClick = { svc()?.measureHeartRate(!st.measuringHr) }) {
                         Text(if (st.measuringHr) "Stop" else "Start")
                     }
@@ -734,7 +738,8 @@ private fun MeasureCard(st: UiState, metric: Int) {
                 Hint("Start a blood-pressure measurement on the watch itself; the result appears here.")
             }
         }
-        if (metric == 1 && st.measuringHr) Hint("Waiting for the watch… up to 60 seconds.")
+        if (metric == 1 && st.measuringHr) LinearProgressIndicator(
+            progress = { 1f - st.hrSecondsLeft / 30f }, modifier = Modifier.fillMaxWidth(), color = HeartColor)
         st.hrNote?.let { if (metric == 1) Hint(it, Warn) }
         Hint("Keep the watch snug on your wrist and stay still while measuring.")
     }

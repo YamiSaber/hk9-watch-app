@@ -47,6 +47,7 @@ data class UiState(
     val firmware: String? = null,
     val measuringHr: Boolean = false,
     val hrNote: String? = null,
+    val hrSecondsLeft: Int = 0,
     val findingPhone: Boolean = false,
     val protocolFound: Boolean? = null,       // null = not checked yet
     val awaitingWatchConfirm: Boolean = false,
