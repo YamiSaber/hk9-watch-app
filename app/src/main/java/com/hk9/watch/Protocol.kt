@@ -265,17 +265,45 @@ object Protocol {
     }
 
     /**
-     * Notification text. The watch protocol is one byte per character, so text is
-     * sent as ASCII unless [utf8] is on (experimental: some newer firmwares accept UTF-8).
+     * Notification text: UTF-8 when [utf8] is on (Arabic etc.), otherwise ASCII.
+     * The text is cleaned (one line, no emoji the watch can't draw) and kept to [maxBytes]:
+     * the DT78 reference app caps it at 125 bytes; longer messages can arrive blank.
      */
-    fun notification(source: Int, text: String, utf8: Boolean, maxBytes: Int = 230): ByteArray {
-        var body = if (utf8) text.toByteArray(Charsets.UTF_8) else asciiBytes(text)
-        if (body.size > maxBytes) body = body.copyOf(maxBytes)
+    fun notification(source: Int, text: String, utf8: Boolean, maxBytes: Int = 120): ByteArray {
+        val clean = cleanText(text)
+        var body = if (utf8) clean.toByteArray(Charsets.UTF_8) else asciiBytes(clean)
+        if (body.size > maxBytes) body = cutUtf8(body, maxBytes - 3) + "...".toByteArray()
         val args = ByteArray(2 + body.size)
         args[0] = source.toByte()
         args[1] = 0x02
         System.arraycopy(body, 0, args, 2, body.size)
         return frame(byteArrayOf(CMD_NOTIFICATION.toByte()), args)
+    }
+
+    /** One line, no emoji/pictographs (outside the basic plane), single spaces. */
+    fun cleanText(s: String): String {
+        val sb = StringBuilder(s.length)
+        var i = 0
+        while (i < s.length) {
+            val cp = s.codePointAt(i)
+            val keep = when {
+                cp == '\n'.code || cp == '\r'.code || cp == '\t'.code -> { sb.append(' '); false }
+                cp > 0xFFFF -> false                                  // emoji and other pictographs
+                cp in 0x2600..0x27BF || cp in 0xFE00..0xFE0F || cp == 0x200D -> false   // symbols, emoji variation marks
+                Character.getType(cp) == Character.CONTROL.toInt() -> false
+                else -> true
+            }
+            if (keep) sb.appendCodePoint(cp)
+            i += Character.charCount(cp)
+        }
+        return sb.toString().replace(Regex(" {2,}"), " ").trim()
+    }
+
+    /** Cut UTF-8 bytes to at most [max] without splitting a character. */
+    private fun cutUtf8(b: ByteArray, max: Int): ByteArray {
+        var end = max.coerceAtMost(b.size)
+        while (end > 0 && (b[end].toInt() and 0xC0) == 0x80) end--   // don't stop inside a multi-byte letter
+        return b.copyOf(end)
     }
 
     private fun asciiBytes(s: String): ByteArray {

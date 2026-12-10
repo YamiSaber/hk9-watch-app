@@ -18,7 +18,7 @@ class Prefs(context: Context) {
     // Alerts
     var notificationsOn by bool("notif_on", true)
     var callsOn by bool("calls_on", true)
-    var utf8Text by bool("utf8", false)
+    var utf8Text by bool("utf8_v2", true)   // Arabic letters on by default (v2.2.9)
     var allowedApps: Set<String>
         get() = p.getStringSet("apps", emptySet()) ?: emptySet()
         set(v) = p.edit().putStringSet("apps", v).apply()
