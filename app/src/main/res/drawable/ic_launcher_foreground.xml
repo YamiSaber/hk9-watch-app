@@ -1,16 +1,40 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Simple watch icon: strap, rounded case, two hands. 108x108 adaptive canvas. -->
+<!-- Launcher foreground: a square smartwatch with a health ring on its screen.
+     Original design; everything sits inside the 66 dp safe zone of the 108 dp canvas. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="108dp"
-    android:height="108dp"
-    android:viewportWidth="108"
-    android:viewportHeight="108">
-    <path android:fillColor="@color/icon_fg" android:fillAlpha="0.5"
-        android:pathData="M44,28h20v8h-20z M44,72h20v8h-20z" />
-    <path android:fillColor="@color/icon_fg"
-        android:pathData="M42,34h24a8,8 0,0 1,8 8v24a8,8 0,0 1,-8 8h-24a8,8 0,0 1,-8 -8v-24a8,8 0,0 1,8 -8z" />
-    <path android:fillColor="@color/icon_bg"
-        android:pathData="M44,38h20a6,6 0,0 1,6 6v20a6,6 0,0 1,-6 6h-20a6,6 0,0 1,-6 -6v-20a6,6 0,0 1,6 -6z" />
-    <path android:fillColor="@color/icon_fg"
-        android:pathData="M52.5,44h3v11h-3z M54,53.5l8,4.6 -1.5,2.6 -8,-4.6z" />
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- straps -->
+    <path android:fillColor="#FF2B3444"
+        android:pathData="M44,23h20a3,3 0,0 1,3 3v8h-26v-8a3,3 0,0 1,3 -3z M41,74h26v8a3,3 0,0 1,-3 3h-20a3,3 0,0 1,-3 -3z" />
+    <!-- case -->
+    <path android:pathData="M44,30h20a11,11 0,0 1,11 11v26a11,11 0,0 1,-11 11h-20a11,11 0,0 1,-11 -11v-26a11,11 0,0 1,11 -11z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="linear"
+                android:startX="33" android:startY="30" android:endX="75" android:endY="78"
+                android:startColor="#FF5A6475" android:endColor="#FF20262F" />
+        </aapt:attr>
+    </path>
+    <!-- side button -->
+    <path android:fillColor="#FF4FC3F7"
+        android:pathData="M75,45h2.5a1.5,1.5 0,0 1,1.5 1.5v7a1.5,1.5 0,0 1,-1.5 1.5h-2.5z" />
+    <!-- screen -->
+    <path android:fillColor="#FF04060A"
+        android:pathData="M45,34h18a8,8 0,0 1,8 8v24a8,8 0,0 1,-8 8h-18a8,8 0,0 1,-8 -8v-24a8,8 0,0 1,8 -8z" />
+    <!-- ring track -->
+    <path android:strokeColor="#FF1E2735" android:strokeWidth="3.4"
+        android:pathData="M54,43a11,11 0,1 1,0 22a11,11 0,1 1,0 -22z" />
+    <!-- ring progress (3/4) -->
+    <path android:strokeWidth="3.4" android:strokeLineCap="round"
+        android:pathData="M54,43A11,11 0,1 1,43 54">
+        <aapt:attr name="android:strokeColor">
+            <gradient android:type="linear"
+                android:startX="54" android:startY="43" android:endX="43" android:endY="54"
+                android:startColor="#FF4FC3F7" android:endColor="#FFB388FF" />
+        </aapt:attr>
+    </path>
+    <!-- heart -->
+    <path android:fillColor="#FFFF4D5E"
+        android:pathData="M54,58.2l-0.6,-0.5C50.9,55.4 49.3,54 49.3,52.2c0,-1.4 1.1,-2.5 2.5,-2.5c0.8,0 1.6,0.4 2.2,1c0.6,-0.6 1.4,-1 2.2,-1c1.4,0 2.5,1.1 2.5,2.5c0,1.8 -1.6,3.2 -4.1,5.5z" />
 </vector>
