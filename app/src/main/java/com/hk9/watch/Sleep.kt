@@ -14,6 +14,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Bedtime
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -54,29 +57,61 @@ fun SleepCard(st: UiState, compact: Boolean = true, onClick: () -> Unit) {
     }
 }
 
+/** Today page summary: one tile in the same style as the health tiles, with a small stage ring. */
 @Composable
 private fun CompactSleep(last: Night?, onClick: () -> Unit) {
     val tf = SimpleDateFormat("HH:mm", Locale.getDefault())
-    Section(modifier = Modifier.clickable(onClick = onClick)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(10.dp).background(SleepColor, CircleShape))
-            Spacer(Modifier.width(8.dp))
-            Text("Sleep", fontWeight = FontWeight.SemiBold, fontSize = 14.sp, modifier = Modifier.weight(1f))
-            if (last != null) {
-                Text(fmtMinutes(last.asleep), fontWeight = FontWeight.Bold, fontSize = 18.sp, color = SleepColor)
-                Spacer(Modifier.width(8.dp))
-                Text("${tf.format(Date(last.start))}–${tf.format(Date(last.end))}", fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-            } else {
-                Text("No data for last night", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Row(Modifier.padding(horizontal = 14.dp, vertical = 5.dp)) {
+        Tile(Modifier.fillMaxWidth(), onClick) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.Bedtime, contentDescription = null, tint = SleepColor, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Sleep", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    if (last != null) {
+                        Row(verticalAlignment = Alignment.Bottom) {
+                            Text(fmtMinutes(last.asleep), fontSize = 23.sp, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.width(6.dp))
+                            Text("${tf.format(Date(last.start))} – ${tf.format(Date(last.end))}", fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(bottom = 5.dp))
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Dot(SleepDeep); Text(" Deep ${fmtMinutes(last.deep)}   ", fontSize = 12.sp)
+                            Dot(SleepLight); Text(" Light ${fmtMinutes(last.light)}", fontSize = 12.sp)
+                        }
+                    } else {
+                        Text("–", fontSize = 23.sp, fontWeight = FontWeight.Bold)
+                        Text("Wear the watch to bed to see your night here", fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                if (last != null) StageRing(last, Modifier.size(60.dp))
             }
         }
-        if (last != null) {
-            Spacer(Modifier.height(8.dp))
-            SleepStages(last, Modifier.fillMaxWidth().height(16.dp))
-            Spacer(Modifier.height(6.dp))
-            Text("Deep ${fmtMinutes(last.deep)}  ·  Light ${fmtMinutes(last.light)}  ·  Awake ${fmtMinutes(last.awake)}",
-                fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun Dot(color: Color) { Box(Modifier.size(8.dp).background(color, CircleShape)) }
+
+/** Small ring: share of deep, light and awake time. */
+@Composable
+private fun StageRing(n: Night, modifier: Modifier = Modifier) {
+    val track = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+    Canvas(modifier) {
+        val total = (n.deep + n.light + n.awake).coerceAtLeast(1).toFloat()
+        val stroke = size.minDimension * 0.16f
+        val inset = stroke / 2
+        val arcSize = Size(size.width - stroke, size.height - stroke)
+        val style = androidx.compose.ui.graphics.drawscope.Stroke(width = stroke, cap = androidx.compose.ui.graphics.StrokeCap.Butt)
+        drawArc(track, 0f, 360f, false, Offset(inset, inset), arcSize, style = style)
+        var startA = -90f
+        for ((mins, color) in listOf(n.deep to SleepDeep, n.light to SleepLight, n.awake to SleepAwake)) {
+            val sweep = mins / total * 360f
+            if (sweep > 0f) drawArc(color, startA, (sweep - 2f).coerceAtLeast(1f), false, Offset(inset, inset), arcSize, style = style)
+            startA += sweep
         }
     }
 }

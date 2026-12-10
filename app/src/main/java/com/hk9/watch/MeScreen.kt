@@ -88,12 +88,12 @@ fun MeScreen(prefs: Prefs) {
         Section("Today page") {
             Text("Sleep card", fontSize = 14.sp)
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf("Compact", "Full").forEachIndexed { i, label ->
+                listOf("Summary", "Full").forEachIndexed { i, label ->
                     FilterChip(selected = sleepStyle == i, onClick = { sleepStyle = i; prefs.sleepCardStyle = i },
                         label = { Text(label) })
                 }
             }
-            Hint("To move or hide cards, tap Edit Today at the bottom of the Today page.")
+            Hint("Summary shows one tile on Today; all sleep details are in Health → Sleep. To move or hide cards, tap Edit Today at the bottom of the Today page.")
         }
 
         Section("Battery") {
