@@ -68,7 +68,7 @@ class Prefs(context: Context) {
 
     // Today page: card order and hidden cards (comma separated ids)
     var todayOrder: String
-        get() = p.getString("today_order", null) ?: "morning,weather,rings,health,trends,awards,actions"
+        get() = p.getString("today_order", null) ?: "morning,weather,rings,sleep,health,trends,awards,actions"
         set(v) = p.edit().putString("today_order", v).apply()
     var todayHidden: Set<String>
         get() = p.getStringSet("today_hidden", emptySet()) ?: emptySet()
@@ -118,6 +118,7 @@ class Prefs(context: Context) {
     // History bookmarks (millis), 0 = never synced
     var lastStepSample by long("last_steps", 0L)
     var lastHrSample by long("last_hr", 0L)
+    var lastSleepSample by long("last_sleep", 0L)
 
     fun alarm(i: Int): Alarm = Alarm(
         i,

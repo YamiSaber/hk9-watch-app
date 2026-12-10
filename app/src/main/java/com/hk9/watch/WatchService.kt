@@ -805,6 +805,11 @@ class WatchService : Service() {
             }
             is Protocol.Report.BloodPressure ->
                 WatchState.set { it.copy(bloodPressure = "${r.sys}/${r.dia}") }
+            is Protocol.Report.SleepSegment -> {
+                val t = r.time.timeInMillis
+                WatchState.addSleep(SleepSeg(t, r.type, r.minutes))
+                if (t > prefs.lastSleepSample) prefs.lastSleepSample = t
+            }
             is Protocol.Report.Unknown -> WatchState.log("★ UNKNOWN report 0x%04X – press-test: note what you did on the watch".format(r.code))
             null -> {}
         }
@@ -931,6 +936,7 @@ class WatchService : Service() {
         WatchState.set { it.copy(lastSync = System.currentTimeMillis()) }
         fun cal(ms: Long): Calendar? = if (ms <= 0) null else Calendar.getInstance().apply { timeInMillis = ms }
         send(Protocol.requestFitness(cal(prefs.lastStepSample), cal(prefs.lastHrSample)), "Fetch steps & heart rate")
+        send(Protocol.requestSleep(cal(prefs.lastSleepSample)), "Fetch sleep")
     }
 
     /** Download the forecast (background thread) and send it to the watch. */

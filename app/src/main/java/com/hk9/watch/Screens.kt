@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -112,6 +113,7 @@ val TODAY_CARDS = listOf(
     "morning" to "Morning report (5–12 h)",
     "weather" to "Weather",
     "rings" to "Activity rings",
+    "sleep" to "Sleep",
     "health" to "Health readings",
     "trends" to "Trends",
     "awards" to "Streaks & awards",
@@ -131,7 +133,12 @@ fun TodayScreen(prefs: Prefs, openHealth: (Int) -> Unit, openDevice: (String?) -
     var editing by remember { mutableStateOf(false) }
     var order by remember {
         mutableStateOf(prefs.todayOrder.split(',').filter { id -> TODAY_CARDS.any { it.first == id } }
-            .let { saved -> saved + TODAY_CARDS.map { it.first }.filter { it !in saved } })
+            .let { saved ->
+                // New cards: put Sleep right after the rings, anything else at the end.
+                val withSleep = if ("sleep" in saved || saved.isEmpty()) saved
+                    else saved.toMutableList().apply { add((indexOf("rings") + 1).coerceIn(0, size), "sleep") }
+                withSleep + TODAY_CARDS.map { it.first }.filter { it !in withSleep }
+            })
     }
     var hidden by remember { mutableStateOf(prefs.todayHidden) }
 
@@ -220,6 +227,7 @@ fun TodayScreen(prefs: Prefs, openHealth: (Int) -> Unit, openDevice: (String?) -
             when (id) {
                 "morning" -> if (hour in 5..11) MorningReport(st, daily, prefs)
                 "rings" -> RingsCard(st, prefs) { openHealth(0) }
+                "sleep" -> SleepCard(st) { openHealth(4) }
                 "health" -> HealthTiles(st, openHealth) { openDevice(null) }
                 "trends" -> TrendsCard(st, daily, prefs) { openHealth(it) }
                 "awards" -> AwardsCard(daily, prefs)
@@ -557,7 +565,7 @@ private fun PairScreen(st: UiState, activity: MainActivity?) {
 
 // ======================= HEALTH =======================
 
-private val METRICS = listOf("Activity", "Heart", "Oxygen", "Pressure")
+private val METRICS = listOf("Activity", "Heart", "Oxygen", "Pressure", "Sleep")
 
 @Composable
 fun HealthScreen(prefs: Prefs, startMetric: Int = 0) {
@@ -581,7 +589,7 @@ fun HealthScreen(prefs: Prefs, startMetric: Int = 0) {
         } catch (e: Exception) { WatchState.log("Export failed: ${e.message}") }
     }
 
-    val color = listOf(RingMove, HeartColor, OxygenColor, PressureColor)[metric]
+    val color = listOf(RingMove, HeartColor, OxygenColor, PressureColor, SleepColor)[metric.coerceIn(0, 4)]
     val dayLabel = when (daysAgo) {
         0 -> "Today"; 1 -> "Yesterday"
         else -> SimpleDateFormat("EEE d MMM", Locale.getDefault()).format(Date(WatchState.startOfDay(daysAgo)))
@@ -595,12 +603,15 @@ fun HealthScreen(prefs: Prefs, startMetric: Int = 0) {
         }
         item { ConnBanner(st) }
         item {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 METRICS.forEachIndexed { i, m ->
                     FilterChip(selected = metric == i, onClick = { metric = i }, label = { Text(m, fontSize = 13.sp) })
                 }
             }
         }
+        if (metric == 4) {
+            item { SleepDetail(st) }
+        } else {
         item {
             Section {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -646,6 +657,7 @@ fun HealthScreen(prefs: Prefs, startMetric: Int = 0) {
                     }, fontWeight = FontWeight.SemiBold, color = color)
                 }
             }
+        }
         }
         item {
             Hint("Readings from the watch are estimates and not medical measurements.", modifier = Modifier.padding(horizontal = 22.dp, vertical = 8.dp))

@@ -25,6 +25,9 @@ object Protocol {
     // ---- Commands (phone -> watch) ----
     const val CMD_FACTORY_RESET = 0x23
     const val CMD_REQUEST_FITNESS = 0x51
+    /** Sleep history (fbiego/dt78: TX AB 00 09 FF 52 80 00 yy mm dd hh 00). */
+    const val CMD_REQUEST_SLEEP = 0x52
+    const val RPT_SLEEP = 0x5280
     const val CMD_FIND_DEVICE = 0x71
     const val CMD_NOTIFICATION = 0x72
     const val CMD_ALARM = 0x73
@@ -251,6 +254,17 @@ object Protocol {
     }
 
     /**
+     * Ask for sleep records since [since] (default: the last 7 days). The watch answers with one
+     * 52 80 frame per sleep stage: yy mm dd hh mi type minutes(2 bytes). Source: fbiego/dt78
+     * DT78_COMMANDS.md and DT78-App-Android (LEManager.syncData / ForegroundService).
+     */
+    fun requestSleep(since: Calendar?): ByteArray {
+        val c = since ?: Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -7) }
+        return frame(CMD_REQUEST_SLEEP, 0x00, c.get(Calendar.YEAR) - 2000, c.get(Calendar.MONTH) + 1,
+            c.get(Calendar.DAY_OF_MONTH), c.get(Calendar.HOUR_OF_DAY), 0x00)
+    }
+
+    /**
      * Notification text. The watch protocol is one byte per character, so text is
      * sent as ASCII unless [utf8] is on (experimental: some newer firmwares accept UTF-8).
      */
@@ -336,6 +350,8 @@ object Protocol {
         data class Music(val action: Int, val variant: Int) : Report()
         data class Camera(val on: Boolean) : Report()
         data class BloodPressure(val sys: Int, val dia: Int) : Report()
+        /** One sleep stage: type 1 = light, 2 = deep (as the DT78 app reads it); other values = awake. */
+        data class SleepSegment(val time: Calendar, val type: Int, val minutes: Int) : Report()
         object Heartbeat : Report()
         data class Screen(val width: Int, val height: Int) : Report()
         data class Unknown(val code: Int, val raw: ByteArray) : Report()
@@ -405,6 +421,9 @@ object Protocol {
                     Report.HeartRate(if (bpm == HR_NOT_WORN || bpm == HR_NO_READING) null else bpm)
                 }
                 0x3121, 0x3122 -> Report.BloodPressure(arg(0), arg(1))
+                RPT_SLEEP -> if (a.size >= 8) Report.SleepSegment(
+                    cal(arg(0) + 2000, arg(1), arg(2), arg(3), arg(4)), arg(5), arg(6) * 256 + arg(7)
+                ) else Report.Unknown((c1 shl 8) or c2, v)
                 else -> Report.Unknown((c1 shl 8) or c2, v)
             }
         }

@@ -18,6 +18,17 @@ enum class Conn { DISCONNECTED, SCANNING, CONNECTING, CONNECTED }
 data class Sample(val timeMillis: Long, val steps: Int?, val bpm: Int?,
                   val spo2: Int? = null, val bp: String? = null)
 
+/** One sleep stage from the watch. type 1 = light, 2 = deep, anything else = awake. */
+data class SleepSeg(val start: Long, val type: Int, val minutes: Int) {
+    val end: Long get() = start + minutes * 60_000L
+    val kind: Int get() = when (type) { 1 -> 1; 2 -> 2; else -> 3 }   // 1 light, 2 deep, 3 awake
+}
+
+/** One night: stages grouped together (a gap of more than 90 minutes starts a new night). */
+data class Night(val start: Long, val end: Long, val deep: Int, val light: Int, val awake: Int, val segs: List<SleepSeg>) {
+    val asleep: Int get() = deep + light
+}
+
 data class FoundDevice(val name: String, val address: String, val rssi: Int) {
     /** "... Call" entries are the watch's audio (phone call) side, not the data side. */
     val isAudioSide: Boolean get() = name.contains("call", ignoreCase = true)
@@ -61,6 +72,7 @@ data class UiState(
     val services: List<String> = emptyList(),
     val found: List<FoundDevice> = emptyList(),
     val history: List<Sample> = emptyList(),
+    val sleep: List<SleepSeg> = emptyList(),
 )
 
 /** Shared live state between the service and the screens, with history saved to a file. */
@@ -95,6 +107,7 @@ object WatchState {
         if (file != null) return
         val f = File(ctx.applicationContext.filesDir, "history.json")
         file = f
+        loadSleep(ctx)
         if (!f.exists()) return
         try {
             val arr = JSONArray(f.readText())
@@ -113,6 +126,87 @@ object WatchState {
         } catch (e: Exception) {
             android.util.Log.w("HK9", "History load failed: ${e.message}")
         }
+    }
+
+    // ---------- sleep ----------
+    private var sleepFile: File? = null
+    private val pendingSleep = ArrayList<SleepSeg>()
+    private val sleepFlush = Runnable {
+        val batch = synchronized(pendingSleep) { pendingSleep.toList().also { pendingSleep.clear() } }
+        if (batch.isNotEmpty()) { ui.update { st -> st.copy(sleep = mergeSleep(st.sleep + batch)) }; main.removeCallbacks(sleepSaver); main.postDelayed(sleepSaver, 3000) }
+    }
+
+    fun addSleep(s: SleepSeg) {
+        if (s.minutes <= 0 || s.minutes > 16 * 60) return
+        synchronized(pendingSleep) { pendingSleep.add(s) }
+        main.removeCallbacks(sleepFlush); main.postDelayed(sleepFlush, 300)
+    }
+
+    private fun mergeSleep(all: List<SleepSeg>): List<SleepSeg> {
+        val cutoff = System.currentTimeMillis() - KEEP_DAYS * 24L * 3600_000L
+        val seen = HashSet<Long>()
+        return all.sortedBy { it.start }.filter { it.start >= cutoff && seen.add(it.start * 8 + it.type) }
+    }
+
+    private fun loadSleep(ctx: Context) {
+        val f = File(ctx.applicationContext.filesDir, "sleep.json")
+        sleepFile = f
+        if (!f.exists()) return
+        try {
+            val arr = JSONArray(f.readText())
+            val list = ArrayList<SleepSeg>(arr.length())
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                list.add(SleepSeg(o.getLong("t"), o.getInt("k"), o.getInt("m")))
+            }
+            ui.update { it.copy(sleep = mergeSleep(it.sleep + list)) }
+        } catch (e: Exception) {
+            android.util.Log.w("HK9", "Sleep load failed: ${e.message}")
+        }
+    }
+
+    private val sleepSaver = Runnable {
+        val f = sleepFile ?: return@Runnable
+        val list = ui.value.sleep
+        Thread {
+            try {
+                val arr = JSONArray()
+                for (s in list) arr.put(JSONObject().put("t", s.start).put("k", s.type).put("m", s.minutes))
+                val tmp = File(f.parentFile, "sleep.tmp")
+                tmp.writeText(arr.toString())
+                tmp.renameTo(f)
+            } catch (e: Exception) {
+                android.util.Log.w("HK9", "Sleep save failed: ${e.message}")
+            }
+        }.start()
+    }
+
+    /** Group sleep stages into nights, newest first. Gaps inside a night count as awake. */
+    fun nights(segs: List<SleepSeg>): List<Night> {
+        if (segs.isEmpty()) return emptyList()
+        val out = ArrayList<Night>()
+        var cur = ArrayList<SleepSeg>()
+        fun close() {
+            if (cur.isEmpty()) return
+            var deep = 0; var light = 0; var awake = 0
+            var lastEnd = cur.first().start
+            for (s in cur) {
+                val gap = ((s.start - lastEnd) / 60_000L).toInt()
+                if (gap in 1..90) awake += gap
+                when (s.kind) { 1 -> light += s.minutes; 2 -> deep += s.minutes; else -> awake += s.minutes }
+                lastEnd = maxOf(lastEnd, s.end)
+            }
+            if (deep + light >= 20) out.add(Night(cur.first().start, lastEnd, deep, light, awake, cur.toList()))
+            cur = ArrayList()
+        }
+        var groupEnd = 0L
+        for (s in segs.sortedBy { it.start }) {
+            if (cur.isNotEmpty() && s.start - groupEnd > 90 * 60_000L) close()
+            cur.add(s)
+            groupEnd = maxOf(groupEnd, s.end)
+        }
+        close()
+        return out.sortedByDescending { it.end }
     }
 
     // A sync can deliver hundreds of readings; collect them and merge in one go.
