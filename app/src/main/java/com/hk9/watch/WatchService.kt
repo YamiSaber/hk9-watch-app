@@ -408,6 +408,14 @@ class WatchService : Service() {
         writeChar = svc?.getCharacteristic(Protocol.CHAR_WRITE)
         val found = writeChar != null
         WatchState.set { it.copy(services = lines, protocolFound = found) }
+        // Which watch family this is decides how faces/backgrounds are uploaded later (see RESEARCH.md).
+        val all = g.services.joinToString(" ") { s -> s.uuid.toString() + " " + s.characteristics.joinToString(" ") { it.uuid.toString() } }.lowercase()
+        WatchState.log("Watch family: " + when {
+            "6473-5f696c666973" in all -> "SiFli (file push service found)"
+            "0000ff12" in all || "0000fe59" in all -> "Bluetrum (OTA service found)"
+            "6e400011" in all -> "WearFit Pro with file channel (6e400011)"
+            else -> "unknown"
+        })
 
         if (!found) {
             WatchState.log("Wearfit service NOT found. See Tools → Services and send that list for support.")
@@ -1008,8 +1016,15 @@ class WatchService : Service() {
         if (!prefs.weatherOn || WatchState.ui.value.conn != Conn.CONNECTED) return
         val days = listOf(Protocol.weatherIcon(w.code) to w.tempC) +
             w.days.drop(1).map { (code, max, _) -> Protocol.weatherIcon(code) to max }
-        val conv = if (prefs.celsius) days else days.map { (i, t) -> i to (t * 9 / 5 + 32) }
-        send(Protocol.weather(conv), "Weather (experimental)")
+        fun t(c: Int) = if (prefs.celsius) c else c * 9 / 5 + 32
+        val conv = days.map { (i, c) -> i to t(c) }
+        // Same set of frames the HK8 Ultra gets from Gadgetbridge: city, week, highs/lows, now, UV/pressure.
+        send(Protocol.weatherCity(w.city), "Weather city")
+        send(Protocol.weather(conv), "Weather week")
+        send(Protocol.weatherMinMax(w.days.map { (_, max, min) -> t(max) to t(min) }), "Weather highs/lows")
+        send(Protocol.weatherNowHour(Calendar.getInstance().get(Calendar.HOUR_OF_DAY), Protocol.weatherIcon(w.code),
+            t(w.tempC), w.windDir, w.humidity, w.uv), "Weather now")
+        if (w.pressure > 0) send(Protocol.weatherUvPressure(w.uv, w.pressure), "Weather UV/pressure")
     }
 
     /** Switch to one of the watch's built-in faces (experimental on the HK9). */
