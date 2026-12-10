@@ -236,7 +236,7 @@ fun TodayScreen(prefs: Prefs, openHealth: (Int) -> Unit, openDevice: (String?) -
                 "morning" -> if (hour in 5..11) MorningReport(st, daily, prefs)
                 "rings" -> RingsCard(st, prefs) { openHealth(0) }
                 "sleep" -> SleepCard(st, compact = prefs.sleepCardStyle == 0) { openHealth(4) }
-                "health" -> HealthTiles(st, openHealth) { openDevice(null) }
+                "health" -> HealthTiles(st, openHealth) { openDevice("battery") }
                 "trends" -> TrendsCard(st, daily, prefs) { openHealth(it) }
                 "awards" -> AwardsCard(daily, prefs)
                 "weather" -> if (prefs.weatherOn) st.weather?.let { w -> WeatherCard(w, prefs) { openDevice("weather") } }

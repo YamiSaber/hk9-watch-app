@@ -79,6 +79,13 @@ class Prefs(context: Context) {
         get() = p.getString("batt_log", "") ?: ""
         set(v) = p.edit().putString("batt_log", v).apply()
 
+    // Battery history for the chart, "millis:percent:charging;..." (7 days)
+    var batteryHistory: String
+        get() = p.getString("batt_hist", "") ?: ""
+        set(v) = p.edit().putString("batt_hist", v).apply()
+    var lastFullCharge by long("batt_full_at", 0L)
+    var batteryAlerts by bool("batt_alerts", true)
+
     // Hide unlikely health readings in charts (watch off the wrist, charging, glitches)
     var hideSuspicious by bool("hide_suspicious", true)
 

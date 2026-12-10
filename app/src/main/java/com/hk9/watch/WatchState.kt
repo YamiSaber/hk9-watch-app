@@ -323,14 +323,43 @@ object WatchState {
         val p = it.split(':'); if (p.size == 2) p[0].toLongOrNull()?.let { t -> p[1].toIntOrNull()?.let { v -> t to v } } else null
     }
 
-    /** Hours of watch battery left, or null until there is enough data (≥ 2 h and ≥ 3 % used). */
+    data class BattPoint(val time: Long, val percent: Int, val charging: Boolean)
+
+    /** Every battery reading for the chart (kept 7 days). Only stores changes, plus one point per 30 min. */
+    fun recordBattery(prefs: Prefs, percent: Int, charging: Boolean) {
+        val now = System.currentTimeMillis()
+        val list = batteryHistory(prefs).filter { now - it.time < 7 * 24 * 3600_000L }.toMutableList()
+        val last = list.lastOrNull()
+        if (last != null && last.percent == percent && last.charging == charging && now - last.time < 30 * 60_000L) return
+        list.add(BattPoint(now, percent, charging))
+        prefs.batteryHistory = list.takeLast(1500).joinToString(";") { "${it.time}:${it.percent}:${if (it.charging) 1 else 0}" }
+    }
+
+    fun batteryHistory(prefs: Prefs): List<BattPoint> = prefs.batteryHistory.split(';').mapNotNull {
+        val p = it.split(':')
+        if (p.size == 3) { val t = p[0].toLongOrNull(); val v = p[1].toIntOrNull(); if (t != null && v != null) BattPoint(t, v, p[2] == "1") else null } else null
+    }
+
+    /**
+     * Hours of watch battery left, or null until there is enough data. Uses the drain rate
+     * since the watch came off the charger (at least 1 h and 2 % used), so it settles quickly
+     * and follows how you use the watch now.
+     */
     fun batteryHoursLeft(prefs: Prefs, current: Int?): Double? {
         val e = parseBattery(prefs.batteryLog)
         if (e.size < 2 || current == null) return null
         val hours = (e.last().first - e.first().first) / 3_600_000.0
         val used = e.first().second - e.last().second
-        if (hours < 2 || used < 3) return null
-        return current / (used / hours)
+        if (hours < 1 || used < 2) return null
+        val rate = used / hours                      // % per hour
+        // Don't jump around: anything faster than 25 %/h or slower than 0.3 %/h is a glitch.
+        if (rate > 25 || rate < 0.3) return null
+        return current / rate
+    }
+
+    fun formatAgo(ms: Long): String {
+        val m = ((System.currentTimeMillis() - ms) / 60_000L).coerceAtLeast(0)
+        return when { m < 2 -> "just now"; m < 60 -> "$m min ago"; m < 48 * 60 -> "${m / 60} h ago"; else -> "${m / 1440} days ago" }
     }
 
     fun formatHoursLeft(h: Double): String = when {

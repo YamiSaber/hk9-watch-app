@@ -48,6 +48,7 @@ class WatchService : Service() {
         const val ACTION_STOP = "stop"
         const val ACTION_SCAN = "scan"
         private const val CHANNEL = "hk9_status"      // silent, minimised status notification
+        private const val ALERTS = "hk9_alerts"       // battery full / low
         const val ACTION_SYNC = "sync"
         const val ACTION_FIND = "find"
         private const val NOTIF_ID = 1
@@ -717,11 +718,15 @@ class WatchService : Service() {
             }
             is Protocol.Report.Battery -> {
                 WatchState.log("Battery ${r.percent}% (state ${r.state})")
+                val before = WatchState.ui.value
+                batteryAlerts(before, r.percent, r.charging, r.full)
+                WatchState.recordBattery(prefs, if (r.full) 100 else r.percent, r.charging)
+                if (r.full || (r.charging && r.percent >= 100)) prefs.lastFullCharge = System.currentTimeMillis()
                 WatchState.set { it.copy(battery = if (r.full) 100 else r.percent, charging = r.charging,
                     batteryFull = r.full, awaitingWatchConfirm = false) }
-                // While charging the number changes fast, so ask again every 2 minutes.
+                // While charging the number changes fast, so ask every minute; otherwise every 10 minutes.
                 main.removeCallbacks(chargePoll)
-                if (r.charging && !r.full) main.postDelayed(chargePoll, 2 * 60_000L)
+                main.postDelayed(chargePoll, if (r.charging && !r.full) 60_000L else 10 * 60_000L)
                 WatchState.logBattery(prefs, r.percent, r.charging)
                 chargingSince = if (r.charging) (if (chargingSince == 0L) System.currentTimeMillis() else chargingSince) else 0L
                 updateNotif(if (r.charging) (if (r.full) "Connected · fully charged" else "Connected · charging") else "Connected")
@@ -830,6 +835,35 @@ class WatchService : Service() {
     }
 
     private val chargePoll = Runnable { if (WatchState.ui.value.conn == Conn.CONNECTED) send(Protocol.batteryRequest()) }
+
+    // ---------- battery alerts ----------
+    private var lowWarned = 101
+
+    private fun batteryAlerts(before: UiState, percent: Int, charging: Boolean, full: Boolean) {
+        if (!prefs.batteryAlerts) return
+        if (full && !before.batteryFull && before.charging) alert(1, "Watch fully charged", "You can take it off the charger.")
+        if (charging) { lowWarned = 101; return }
+        val level = when { percent <= 5 -> 5; percent <= 15 -> 15; else -> 101 }
+        if (level < lowWarned && before.battery != null) {
+            lowWarned = level
+            alert(2, "Watch battery low: $percent%", if (level == 5) "Charge it soon – it will turn off." else "Time to charge your watch.")
+        }
+    }
+
+    private fun alert(id: Int, title: String, text: String) {
+        val nm = getSystemService(NotificationManager::class.java)
+        try {
+            nm.createNotificationChannel(NotificationChannel(ALERTS, "Watch alerts", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                description = "Battery full / battery low"
+            })
+            val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+            nm.notify(100 + id, NotificationCompat.Builder(this, ALERTS)
+                .setSmallIcon(R.drawable.ic_stat_watch)
+                .setContentTitle(title).setContentText(text)
+                .setContentIntent(open).setAutoCancel(true).build())
+        } catch (_: SecurityException) {}
+        WatchState.log("Alert: $title")
+    }
 
     /** Ask the watch for its battery now (used when the app is opened). */
     fun refreshBattery() { if (WatchState.ui.value.conn == Conn.CONNECTED) send(Protocol.batteryRequest()) }

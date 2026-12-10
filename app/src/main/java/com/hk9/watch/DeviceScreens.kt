@@ -71,6 +71,7 @@ fun DeviceScreen(prefs: Prefs, page: String?, setPage: (String?) -> Unit, openFa
         "profile" -> ProfilePage(prefs, back)
         "camera" -> CameraPage(back)
         "advanced" -> AdvancedPage(prefs, back)
+        "battery" -> BatteryPage(prefs, back)
         else -> DeviceHub(prefs, setPage, openFaces)
     }
 }
@@ -100,7 +101,7 @@ private fun DeviceHub(prefs: Prefs, open: (String) -> Unit, openFaces: () -> Uni
                     Pill(label, color)
                     if (st.firmware != null) Hint("Firmware ${st.firmware}")
                 }
-                if (st.battery != null) Column(horizontalAlignment = Alignment.End) {
+                if (st.battery != null) Column(Modifier.clickable { open("battery") }, horizontalAlignment = Alignment.End) {
                     Text("${st.battery}%", fontSize = 22.sp, fontWeight = FontWeight.Bold,
                         color = when { st.battery!! <= 15 -> Bad; st.battery!! <= 35 -> Warn; else -> Good })
                     val left = WatchState.batteryHoursLeft(prefs, st.battery)
