@@ -38,17 +38,45 @@ val SleepAwake = Color(0xFFFFB13D)
 
 fun fmtMinutes(m: Int): String = if (m >= 60) "${m / 60}h ${"%02d".format(m % 60)}m" else "${m}m"
 
-/** Today card: last night at a glance. */
+/** Today card: last night at a glance. Compact = one small card; full = big summary. */
 @Composable
-fun SleepCard(st: UiState, onClick: () -> Unit) {
+fun SleepCard(st: UiState, compact: Boolean = true, onClick: () -> Unit) {
     val nights = remember(st.sleep) { WatchState.nights(st.sleep) }
     val last = nights.firstOrNull()?.takeIf { System.currentTimeMillis() - it.end < 36 * 3600_000L }
+    if (compact) { CompactSleep(last, onClick); return }
     Section("Sleep", modifier = Modifier.clickable(onClick = onClick)) {
         if (last == null) {
             Text("No sleep recorded for last night", fontWeight = FontWeight.SemiBold)
             Hint("Wear the watch in bed. Sleep shows here after the first sync in the morning.")
         } else {
             NightSummary(last)
+        }
+    }
+}
+
+@Composable
+private fun CompactSleep(last: Night?, onClick: () -> Unit) {
+    val tf = SimpleDateFormat("HH:mm", Locale.getDefault())
+    Section(modifier = Modifier.clickable(onClick = onClick)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(10.dp).background(SleepColor, CircleShape))
+            Spacer(Modifier.width(8.dp))
+            Text("Sleep", fontWeight = FontWeight.SemiBold, fontSize = 14.sp, modifier = Modifier.weight(1f))
+            if (last != null) {
+                Text(fmtMinutes(last.asleep), fontWeight = FontWeight.Bold, fontSize = 18.sp, color = SleepColor)
+                Spacer(Modifier.width(8.dp))
+                Text("${tf.format(Date(last.start))}–${tf.format(Date(last.end))}", fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            } else {
+                Text("No data for last night", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        if (last != null) {
+            Spacer(Modifier.height(8.dp))
+            SleepStages(last, Modifier.fillMaxWidth().height(16.dp))
+            Spacer(Modifier.height(6.dp))
+            Text("Deep ${fmtMinutes(last.deep)}  ·  Light ${fmtMinutes(last.light)}  ·  Awake ${fmtMinutes(last.awake)}",
+                fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }

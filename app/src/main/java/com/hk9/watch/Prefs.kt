@@ -68,7 +68,7 @@ class Prefs(context: Context) {
 
     // Today page: card order and hidden cards (comma separated ids)
     var todayOrder: String
-        get() = p.getString("today_order", null) ?: "morning,weather,rings,sleep,health,trends,awards,actions"
+        get() = p.getString("today_order", null) ?: "morning,weather,rings,health,sleep,trends,awards,actions"
         set(v) = p.edit().putString("today_order", v).apply()
     var todayHidden: Set<String>
         get() = p.getStringSet("today_hidden", emptySet()) ?: emptySet()
@@ -119,6 +119,10 @@ class Prefs(context: Context) {
     var lastStepSample by long("last_steps", 0L)
     var lastHrSample by long("last_hr", 0L)
     var lastSleepSample by long("last_sleep", 0L)
+    /** Today page sleep card: 0 = compact, 1 = full. */
+    var sleepCardStyle by int("sleep_card_style", 0)
+    /** One-time move of the Sleep card below the health readings (v2.2.8). */
+    var sleepMoved by bool("sleep_moved_v1", false)
 
     fun alarm(i: Int): Alarm = Alarm(
         i,

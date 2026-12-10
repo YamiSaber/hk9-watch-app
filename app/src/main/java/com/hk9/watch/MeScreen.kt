@@ -34,6 +34,7 @@ fun MeScreen(prefs: Prefs) {
     var askKind by remember { mutableStateOf<String?>(null) }
     var askText by remember { mutableStateOf("") }
     var hideOdd by remember { mutableStateOf(prefs.hideSuspicious) }
+    var sleepStyle by remember { mutableIntStateOf(prefs.sleepCardStyle) }
     val upd by Updater.state.collectAsStateWithLifecycle()
     val ctx = LocalContext.current
 
@@ -82,6 +83,17 @@ fun MeScreen(prefs: Prefs) {
                     }
                 }
             } else Hint("Follow phone uses your phone's light/dark mode and wallpaper colours.")
+        }
+
+        Section("Today page") {
+            Text("Sleep card", fontSize = 14.sp)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("Compact", "Full").forEachIndexed { i, label ->
+                    FilterChip(selected = sleepStyle == i, onClick = { sleepStyle = i; prefs.sleepCardStyle = i },
+                        label = { Text(label) })
+                }
+            }
+            Hint("To move or hide cards, tap Edit Today at the bottom of the Today page.")
         }
 
         Section("Battery") {

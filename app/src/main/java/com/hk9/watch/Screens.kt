@@ -134,9 +134,17 @@ fun TodayScreen(prefs: Prefs, openHealth: (Int) -> Unit, openDevice: (String?) -
     var order by remember {
         mutableStateOf(prefs.todayOrder.split(',').filter { id -> TODAY_CARDS.any { it.first == id } }
             .let { saved ->
-                // New cards: put Sleep right after the rings, anything else at the end.
-                val withSleep = if ("sleep" in saved || saved.isEmpty()) saved
-                    else saved.toMutableList().apply { add((indexOf("rings") + 1).coerceIn(0, size), "sleep") }
+                // Sleep goes right under the health readings (also moved there once for older layouts).
+                var withSleep = saved
+                if ("sleep" in withSleep && !prefs.sleepMoved) withSleep = withSleep.filter { it != "sleep" }
+                if ("sleep" !in withSleep && withSleep.isNotEmpty()) {
+                    withSleep = withSleep.toMutableList().apply {
+                        val at = indexOf("health").takeIf { it >= 0 }?.plus(1) ?: (indexOf("rings") + 1)
+                        add(at.coerceIn(0, size), "sleep")
+                    }
+                    if (!prefs.sleepMoved) prefs.todayOrder = withSleep.joinToString(",")
+                }
+                prefs.sleepMoved = true
                 withSleep + TODAY_CARDS.map { it.first }.filter { it !in withSleep }
             })
     }
@@ -227,7 +235,7 @@ fun TodayScreen(prefs: Prefs, openHealth: (Int) -> Unit, openDevice: (String?) -
             when (id) {
                 "morning" -> if (hour in 5..11) MorningReport(st, daily, prefs)
                 "rings" -> RingsCard(st, prefs) { openHealth(0) }
-                "sleep" -> SleepCard(st) { openHealth(4) }
+                "sleep" -> SleepCard(st, compact = prefs.sleepCardStyle == 0) { openHealth(4) }
                 "health" -> HealthTiles(st, openHealth) { openDevice(null) }
                 "trends" -> TrendsCard(st, daily, prefs) { openHealth(it) }
                 "awards" -> AwardsCard(daily, prefs)
