@@ -2,7 +2,7 @@ name: Build & publish app
 
 on:
   push:
-    branches: [main]
+    branches: [main, dev]
   workflow_dispatch:
 
 permissions:
@@ -46,8 +46,9 @@ jobs:
           ./gradlew --no-daemon assembleRelease 2>&1 | tee build.log
           cp app/build/outputs/apk/release/app-release.apk HK9-Watch.apk
 
+      # Only main makes a release (an app update). The dev branch is just a compile check.
       - name: Publish release
-        if: env.SKIP != '1'
+        if: env.SKIP != '1' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -71,4 +72,4 @@ jobs:
             tail -60 build.log 2>/dev/null || true
             echo '```'
           } > report.md
-          gh issue create --title "Build ${GITHUB_RUN_NUMBER} failed" --body-file report.md
+          gh issue create --title "Build ${GITHUB_RUN_NUMBER} failed (${GITHUB_REF_NAME})" --body-file report.md
