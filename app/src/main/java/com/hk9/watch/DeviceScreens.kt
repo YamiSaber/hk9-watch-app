@@ -115,8 +115,10 @@ private fun DeviceHub(prefs: Prefs, open: (String) -> Unit, openFaces: () -> Uni
             }
             if (st.protocolFound == false) Hint("This watch didn't show the expected WearFit service. Open Tools & log → Services and share it.", Warn)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (st.conn == Conn.CONNECTED || st.conn == Conn.CONNECTING) {
-                    OutlinedButton(onClick = { svc()?.disconnect() }, Modifier.weight(1f)) { Text("Disconnect") }
+                // Show Disconnect also while the app is waiting to reconnect, so the retry loop can be stopped.
+                if (st.conn == Conn.CONNECTED || st.conn == Conn.CONNECTING || st.wanted) {
+                    OutlinedButton(onClick = { activity?.let { WatchService.start(it, WatchService.ACTION_DISCONNECT) } },
+                        Modifier.weight(1f)) { Text("Disconnect") }
                 } else {
                     Button(onClick = { activity?.let { WatchService.start(it) } }, Modifier.weight(1f)) { Text("Connect") }
                 }

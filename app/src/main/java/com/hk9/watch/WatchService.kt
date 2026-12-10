@@ -51,6 +51,9 @@ class WatchService : Service() {
         private const val ALERTS = "hk9_alerts"       // battery full / low
         const val ACTION_SYNC = "sync"
         const val ACTION_FIND = "find"
+        const val ACTION_DISCONNECT = "disconnect"
+        /** Started by the app opening, boot or Bluetooth coming on: connects only if the user hasn't disconnected. */
+        const val ACTION_AUTO = "auto"
         private const val NOTIF_ID = 1
 
         fun start(ctx: Context, action: String = ACTION_CONNECT) {
@@ -97,7 +100,7 @@ class WatchService : Service() {
                 BluetoothAdapter.STATE_ON -> {
                     WatchState.log("Bluetooth turned on – reconnecting")
                     reconnectDelay = 2000L
-                    if (prefs.deviceAddress != null) main.postDelayed({
+                    if (prefs.deviceAddress != null && !prefs.userDisconnected) main.postDelayed({
                         if (WatchState.ui.value.conn == Conn.DISCONNECTED) connectSaved()
                     }, 1500)
                 }
@@ -112,8 +115,15 @@ class WatchService : Service() {
             ACTION_SCAN -> startScan()
             ACTION_SYNC -> syncAll()
             ACTION_FIND -> findWatch()
+            ACTION_DISCONNECT -> disconnect()
+            ACTION_AUTO -> if (!prefs.userDisconnected && WatchState.ui.value.conn != Conn.CONNECTED) {
+                reconnectDelay = 2000L; failures = 0; connectSaved()
+            } else if (prefs.userDisconnected) updateNotif("Disconnected – open the app and tap Connect")
             // The Connect button always starts a fresh connection unless we're properly connected.
-            else -> if (WatchState.ui.value.conn != Conn.CONNECTED) { reconnectDelay = 2000L; failures = 0; connectSaved() }
+            else -> {
+                prefs.userDisconnected = false
+                if (WatchState.ui.value.conn != Conn.CONNECTED) { reconnectDelay = 2000L; failures = 0; connectSaved() }
+            }
         }
         return START_STICKY
     }
@@ -162,8 +172,14 @@ class WatchService : Service() {
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setColor(0xFF4FC3F7.toInt())
             .setContentIntent(open)
-            .addAction(0, "Sync", action(ACTION_SYNC, 1))
-            .addAction(0, "Find watch", action(ACTION_FIND, 2))
+            .apply {
+                if (prefs.userDisconnected) addAction(0, "Connect", action(ACTION_CONNECT, 3))
+                else {
+                    addAction(0, "Sync", action(ACTION_SYNC, 1))
+                    addAction(0, "Find watch", action(ACTION_FIND, 2))
+                    addAction(0, "Disconnect", action(ACTION_DISCONNECT, 4))
+                }
+            }
             .build()
     }
 
@@ -232,6 +248,7 @@ class WatchService : Service() {
     private fun connectSaved() {
         val addr = prefs.deviceAddress ?: run { updateNotif("No watch chosen yet"); return }
         wantConnected = true
+        WatchState.set { it.copy(wanted = true) }
         closeGatt()
         val dev: BluetoothDevice = adapter?.getRemoteDevice(addr) ?: return
         WatchState.set { it.copy(conn = Conn.CONNECTING, deviceName = prefs.deviceName) }
@@ -267,8 +284,12 @@ class WatchService : Service() {
         } catch (_: Exception) {}
     }
 
+    /** Disconnect and stay disconnected (so WearFit Pro or another phone can use the watch) until Connect is pressed. */
     fun disconnect() {
+        prefs.userDisconnected = true
         wantConnected = false
+        WatchState.set { it.copy(wanted = false) }
+        WatchState.log("Disconnected by you – the app won't reconnect until you tap Connect")
         main.removeCallbacksAndMessages(null)
         closeGatt()
         WatchState.set { it.copy(conn = Conn.DISCONNECTED, measuringHr = false) }
