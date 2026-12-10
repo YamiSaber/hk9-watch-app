@@ -51,6 +51,9 @@ class WatchService : Service() {
         private const val ALERTS = "hk9_alerts"       // battery full / low
         const val ACTION_SYNC = "sync"
         const val ACTION_FIND = "find"
+        const val ACTION_DISCONNECT = "disconnect"
+        /** Started by the app opening, boot or Bluetooth coming on: connects only if the user hasn't disconnected. */
+        const val ACTION_AUTO = "auto"
         private const val NOTIF_ID = 1
 
         fun start(ctx: Context, action: String = ACTION_CONNECT) {
@@ -97,7 +100,7 @@ class WatchService : Service() {
                 BluetoothAdapter.STATE_ON -> {
                     WatchState.log("Bluetooth turned on – reconnecting")
                     reconnectDelay = 2000L
-                    if (prefs.deviceAddress != null) main.postDelayed({
+                    if (prefs.deviceAddress != null && !prefs.userDisconnected) main.postDelayed({
                         if (WatchState.ui.value.conn == Conn.DISCONNECTED) connectSaved()
                     }, 1500)
                 }
@@ -112,8 +115,15 @@ class WatchService : Service() {
             ACTION_SCAN -> startScan()
             ACTION_SYNC -> syncAll()
             ACTION_FIND -> findWatch()
+            ACTION_DISCONNECT -> disconnect()
+            ACTION_AUTO -> if (!prefs.userDisconnected && WatchState.ui.value.conn != Conn.CONNECTED) {
+                reconnectDelay = 2000L; failures = 0; connectSaved()
+            } else if (prefs.userDisconnected) updateNotif("Disconnected – open the app and tap Connect")
             // The Connect button always starts a fresh connection unless we're properly connected.
-            else -> if (WatchState.ui.value.conn != Conn.CONNECTED) { reconnectDelay = 2000L; failures = 0; connectSaved() }
+            else -> {
+                prefs.userDisconnected = false
+                if (WatchState.ui.value.conn != Conn.CONNECTED) { reconnectDelay = 2000L; failures = 0; connectSaved() }
+            }
         }
         return START_STICKY
     }
@@ -162,8 +172,14 @@ class WatchService : Service() {
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setColor(0xFF4FC3F7.toInt())
             .setContentIntent(open)
-            .addAction(0, "Sync", action(ACTION_SYNC, 1))
-            .addAction(0, "Find watch", action(ACTION_FIND, 2))
+            .apply {
+                if (prefs.userDisconnected) addAction(0, "Connect", action(ACTION_CONNECT, 3))
+                else {
+                    addAction(0, "Sync", action(ACTION_SYNC, 1))
+                    addAction(0, "Find watch", action(ACTION_FIND, 2))
+                    addAction(0, "Disconnect", action(ACTION_DISCONNECT, 4))
+                }
+            }
             .build()
     }
 
@@ -232,6 +248,7 @@ class WatchService : Service() {
     private fun connectSaved() {
         val addr = prefs.deviceAddress ?: run { updateNotif("No watch chosen yet"); return }
         wantConnected = true
+        WatchState.set { it.copy(wanted = true) }
         closeGatt()
         val dev: BluetoothDevice = adapter?.getRemoteDevice(addr) ?: return
         WatchState.set { it.copy(conn = Conn.CONNECTING, deviceName = prefs.deviceName) }
@@ -267,8 +284,12 @@ class WatchService : Service() {
         } catch (_: Exception) {}
     }
 
+    /** Disconnect and stay disconnected (so WearFit Pro or another phone can use the watch) until Connect is pressed. */
     fun disconnect() {
+        prefs.userDisconnected = true
         wantConnected = false
+        WatchState.set { it.copy(wanted = false) }
+        WatchState.log("Disconnected by you – the app won't reconnect until you tap Connect")
         main.removeCallbacksAndMessages(null)
         closeGatt()
         WatchState.set { it.copy(conn = Conn.DISCONNECTED, measuringHr = false) }
@@ -408,6 +429,14 @@ class WatchService : Service() {
         writeChar = svc?.getCharacteristic(Protocol.CHAR_WRITE)
         val found = writeChar != null
         WatchState.set { it.copy(services = lines, protocolFound = found) }
+        // Which watch family this is decides how faces/backgrounds are uploaded later (see RESEARCH.md).
+        val all = g.services.joinToString(" ") { s -> s.uuid.toString() + " " + s.characteristics.joinToString(" ") { it.uuid.toString() } }.lowercase()
+        WatchState.log("Watch family: " + when {
+            "6473-5f696c666973" in all -> "SiFli (file push service found)"
+            "0000ff12" in all || "0000fe59" in all -> "Bluetrum (OTA service found)"
+            "6e400011" in all -> "WearFit Pro with file channel (6e400011)"
+            else -> "unknown"
+        })
 
         if (!found) {
             WatchState.log("Wearfit service NOT found. See Tools → Services and send that list for support.")
@@ -1008,8 +1037,15 @@ class WatchService : Service() {
         if (!prefs.weatherOn || WatchState.ui.value.conn != Conn.CONNECTED) return
         val days = listOf(Protocol.weatherIcon(w.code) to w.tempC) +
             w.days.drop(1).map { (code, max, _) -> Protocol.weatherIcon(code) to max }
-        val conv = if (prefs.celsius) days else days.map { (i, t) -> i to (t * 9 / 5 + 32) }
-        send(Protocol.weather(conv), "Weather (experimental)")
+        fun t(c: Int) = if (prefs.celsius) c else c * 9 / 5 + 32
+        val conv = days.map { (i, c) -> i to t(c) }
+        // Same set of frames the HK8 Ultra gets from Gadgetbridge: city, week, highs/lows, now, UV/pressure.
+        send(Protocol.weatherCity(w.city), "Weather city")
+        send(Protocol.weather(conv), "Weather week")
+        send(Protocol.weatherMinMax(w.days.map { (_, max, min) -> t(max) to t(min) }), "Weather highs/lows")
+        send(Protocol.weatherNowHour(Calendar.getInstance().get(Calendar.HOUR_OF_DAY), Protocol.weatherIcon(w.code),
+            t(w.tempC), w.windDir, w.humidity, w.uv), "Weather now")
+        if (w.pressure > 0) send(Protocol.weatherUvPressure(w.uv, w.pressure), "Weather UV/pressure")
     }
 
     /** Switch to one of the watch's built-in faces (experimental on the HK9). */

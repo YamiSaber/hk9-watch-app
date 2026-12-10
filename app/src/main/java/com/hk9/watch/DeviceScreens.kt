@@ -115,8 +115,10 @@ private fun DeviceHub(prefs: Prefs, open: (String) -> Unit, openFaces: () -> Uni
             }
             if (st.protocolFound == false) Hint("This watch didn't show the expected WearFit service. Open Tools & log → Services and share it.", Warn)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (st.conn == Conn.CONNECTED || st.conn == Conn.CONNECTING) {
-                    OutlinedButton(onClick = { svc()?.disconnect() }, Modifier.weight(1f)) { Text("Disconnect") }
+                // Show Disconnect also while the app is waiting to reconnect, so the retry loop can be stopped.
+                if (st.conn == Conn.CONNECTED || st.conn == Conn.CONNECTING || st.wanted) {
+                    OutlinedButton(onClick = { activity?.let { WatchService.start(it, WatchService.ACTION_DISCONNECT) } },
+                        Modifier.weight(1f)) { Text("Disconnect") }
                 } else {
                     Button(onClick = { activity?.let { WatchService.start(it) } }, Modifier.weight(1f)) { Text("Connect") }
                 }
@@ -758,11 +760,18 @@ private fun NotificationsPage(prefs: Prefs, onBack: () -> Unit) {
                 SwitchRow("Only apps I choose", onlySelected, sub = if (onlySelected) "Pick apps below" else "All apps except system ones") {
                     onlySelected = it; prefs.onlySelectedApps = it
                 }
-                SwitchRow("Arabic & emoji (experimental)", utf8, sub = "Off = English letters only, which every watch shows correctly") {
+                SwitchRow("Arabic letters", utf8,
+                    sub = if (utf8) "On: Arabic and other languages are sent as they are. If the watch shows boxes or nothing, turn this off."
+                          else "Off: English letters only (Arabic shows as ?)") {
                     utf8 = it; prefs.utf8Text = it
                 }
-                OutlinedButton(onClick = { svc()?.notifyWatch(Protocol.SRC_MESSAGE, "Test: hello from HK9 Watch") },
-                    enabled = st.conn == Conn.CONNECTED) { Text("Send a test") }
+                Hint("Messages are sent as one short line (about 120 letters). Emoji are removed because the watch can't draw them.")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { svc()?.notifyWatch(Protocol.SRC_MESSAGE, "Test: hello from HK9 Watch") },
+                        enabled = st.conn == Conn.CONNECTED, modifier = Modifier.weight(1f)) { Text("Test English") }
+                    OutlinedButton(onClick = { svc()?.notifyWatch(Protocol.SRC_WHATSAPP, "تجربة: مرحبا من تطبيق الساعة") },
+                        enabled = st.conn == Conn.CONNECTED, modifier = Modifier.weight(1f)) { Text("Test Arabic") }
+                }
             }
         }
         item {

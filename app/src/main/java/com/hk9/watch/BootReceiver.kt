@@ -12,7 +12,7 @@ class BootReceiver : BroadcastReceiver() {
         val prefs = Prefs(context)
         if (!prefs.startOnBoot || prefs.deviceAddress == null) return
         try {
-            WatchService.start(context)
+            WatchService.start(context, WatchService.ACTION_AUTO)
         } catch (e: Exception) {
             android.util.Log.w("HK9", "Could not start after boot: ${e.message}")
         }

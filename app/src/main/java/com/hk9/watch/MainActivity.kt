@@ -57,7 +57,7 @@ class MainActivity : ComponentActivity() {
     ) { results ->
         val denied = results.filterValues { !it }.keys
         if (denied.isNotEmpty()) WatchState.log("Permissions not granted: ${denied.joinToString { it.substringAfterLast('.') }}")
-        if (hasBluetoothPermission()) WatchService.start(this)
+        if (hasBluetoothPermission()) WatchService.start(this, WatchService.ACTION_AUTO)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -72,7 +72,7 @@ class MainActivity : ComponentActivity() {
         val missing = neededPermissions().filter {
             ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
         }
-        if (missing.isEmpty()) WatchService.start(this) else permLauncher.launch(missing.toTypedArray())
+        if (missing.isEmpty()) WatchService.start(this, WatchService.ACTION_AUTO) else permLauncher.launch(missing.toTypedArray())
 
         setContent { AppTheme { AppRoot(prefs) } }
     }

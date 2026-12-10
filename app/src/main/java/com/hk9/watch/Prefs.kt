@@ -18,7 +18,7 @@ class Prefs(context: Context) {
     // Alerts
     var notificationsOn by bool("notif_on", true)
     var callsOn by bool("calls_on", true)
-    var utf8Text by bool("utf8", false)
+    var utf8Text by bool("utf8_v2", true)   // Arabic letters on by default (v2.2.9)
     var allowedApps: Set<String>
         get() = p.getStringSet("apps", emptySet()) ?: emptySet()
         set(v) = p.edit().putStringSet("apps", v).apply()
@@ -126,6 +126,8 @@ class Prefs(context: Context) {
     var lastStepSample by long("last_steps", 0L)
     var lastHrSample by long("last_hr", 0L)
     var lastSleepSample by long("last_sleep", 0L)
+    /** The user pressed Disconnect: don't reconnect by ourselves until they press Connect. */
+    var userDisconnected by bool("user_disconnected", false)
     /** Today page sleep card: 0 = compact, 1 = full. */
     var sleepCardStyle by int("sleep_card_style", 0)
     /** One-time move of the Sleep card below the health readings (v2.2.8). */

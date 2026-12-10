@@ -36,7 +36,8 @@ data class FoundDevice(val name: String, val address: String, val rssi: Int) {
 
 data class WeatherNow(
     val city: String, val tempC: Int, val code: Int, val days: List<Triple<Int, Int, Int>>, // code, max, min
-    val updated: Long
+    val updated: Long,
+    val humidity: Int = 0, val windDir: Int = 0, val uv: Int = 0, val pressure: Int = 0,
 )
 
 data class UiState(
@@ -73,6 +74,8 @@ data class UiState(
     val found: List<FoundDevice> = emptyList(),
     val history: List<Sample> = emptyList(),
     val sleep: List<SleepSeg> = emptyList(),
+    /** The app is trying to stay connected (also while it waits to reconnect). */
+    val wanted: Boolean = false,
 )
 
 /** Shared live state between the service and the screens, with history saved to a file. */

@@ -226,6 +226,47 @@ object Protocol {
         return frame(0x7E, *args)
     }
 
+    // ----- WearFit Pro weather extras (HK8 Ultra code in Gadgetbridge: WearFitDeviceSupport.onSendWeather) -----
+
+    /** Extended frame: EA 00 len FF cmd op payload (len = bytes after the length field). */
+    fun eaFrame(cmd: Int, op: Int, payload: ByteArray): ByteArray {
+        val len = payload.size + 3
+        val out = ByteArray(6 + payload.size)
+        out[0] = 0xEA.toByte(); out[1] = (len shr 8).toByte(); out[2] = (len and 0xff).toByte()
+        out[3] = 0xFF.toByte(); out[4] = cmd.toByte(); out[5] = op.toByte()
+        System.arraycopy(payload, 0, out, 6, payload.size)
+        return out
+    }
+
+    /** City name shown on the watch's weather screen: EA .. FF 7E 01 <len> <utf-8 name>. */
+    fun weatherCity(name: String): ByteArray {
+        var b = cleanText(name).toByteArray(Charsets.UTF_8)
+        if (b.size > 30) b = cutUtf8(b, 30)
+        return eaFrame(0x7E, 0x01, byteArrayOf(b.size.toByte()) + b)
+    }
+
+    /** Today + 6 days of high/low: AB .. FF 88 80, 2 bytes per day (max, min), bit 7 = below zero. */
+    fun weatherMinMax(days: List<Pair<Int, Int>>): ByteArray {
+        val seven = (days + List(7) { days.lastOrNull() ?: (25 to 15) }).take(7)
+        fun enc(t: Int) = (kotlin.math.abs(t).coerceAtMost(127)) or (if (t < 0) 0x80 else 0)
+        val args = IntArray(14)
+        seven.forEachIndexed { i, (max, min) -> args[i * 2] = enc(max); args[i * 2 + 1] = enc(min) }
+        return frame(0x88, *args)
+    }
+
+    /** Current hour: EA .. FF 7E 02 01 <hour> <icon<<4|sign> <temp> <wind dir hi> <lo> <humidity> <uv>. */
+    fun weatherNowHour(hour: Int, icon: Int, temp: Int, windDir: Int, humidity: Int, uv: Int): ByteArray {
+        val p = byteArrayOf(
+            1, hour.toByte(),
+            (((icon and 0x0F) shl 4) or (if (temp < 0) 1 else 0)).toByte(), kotlin.math.abs(temp).coerceAtMost(99).toByte(),
+            (windDir / 256).toByte(), (windDir % 256).toByte(), humidity.coerceIn(0, 100).toByte(), uv.coerceIn(0, 20).toByte()
+        )
+        return eaFrame(0x7E, 0x02, p)
+    }
+
+    /** UV index and air pressure (hPa): AB .. FF 8A 80 <uv> <pressure hi> <lo> 00. */
+    fun weatherUvPressure(uv: Int, pressure: Int) = frame(0x8A, uv.coerceIn(0, 20), pressure / 256, pressure % 256, 0)
+
     /** Map an Open-Meteo / WMO weather code to the watch's icon number. */
     fun weatherIcon(wmo: Int): Int = when (wmo) {
         0 -> 1
@@ -265,17 +306,45 @@ object Protocol {
     }
 
     /**
-     * Notification text. The watch protocol is one byte per character, so text is
-     * sent as ASCII unless [utf8] is on (experimental: some newer firmwares accept UTF-8).
+     * Notification text: UTF-8 when [utf8] is on (Arabic etc.), otherwise ASCII.
+     * The text is cleaned (one line, no emoji the watch can't draw) and kept to [maxBytes]:
+     * the DT78 reference app caps it at 125 bytes; longer messages can arrive blank.
      */
-    fun notification(source: Int, text: String, utf8: Boolean, maxBytes: Int = 230): ByteArray {
-        var body = if (utf8) text.toByteArray(Charsets.UTF_8) else asciiBytes(text)
-        if (body.size > maxBytes) body = body.copyOf(maxBytes)
+    fun notification(source: Int, text: String, utf8: Boolean, maxBytes: Int = 120): ByteArray {
+        val clean = cleanText(text)
+        var body = if (utf8) clean.toByteArray(Charsets.UTF_8) else asciiBytes(clean)
+        if (body.size > maxBytes) body = cutUtf8(body, maxBytes - 3) + "...".toByteArray()
         val args = ByteArray(2 + body.size)
         args[0] = source.toByte()
         args[1] = 0x02
         System.arraycopy(body, 0, args, 2, body.size)
         return frame(byteArrayOf(CMD_NOTIFICATION.toByte()), args)
+    }
+
+    /** One line, no emoji/pictographs (outside the basic plane), single spaces. */
+    fun cleanText(s: String): String {
+        val sb = StringBuilder(s.length)
+        var i = 0
+        while (i < s.length) {
+            val cp = s.codePointAt(i)
+            val keep = when {
+                cp == '\n'.code || cp == '\r'.code || cp == '\t'.code -> { sb.append(' '); false }
+                cp > 0xFFFF -> false                                  // emoji and other pictographs
+                cp in 0x2600..0x27BF || cp in 0xFE00..0xFE0F || cp == 0x200D -> false   // symbols, emoji variation marks
+                Character.getType(cp) == Character.CONTROL.toInt() -> false
+                else -> true
+            }
+            if (keep) sb.appendCodePoint(cp)
+            i += Character.charCount(cp)
+        }
+        return sb.toString().replace(Regex(" {2,}"), " ").trim()
+    }
+
+    /** Cut UTF-8 bytes to at most [max] without splitting a character. */
+    private fun cutUtf8(b: ByteArray, max: Int): ByteArray {
+        var end = max.coerceAtMost(b.size)
+        while (end > 0 && end < b.size && (b[end].toInt() and 0xC0) == 0x80) end--   // don't stop inside a multi-byte letter
+        return b.copyOf(end)
     }
 
     private fun asciiBytes(s: String): ByteArray {
