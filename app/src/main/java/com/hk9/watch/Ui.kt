@@ -45,6 +45,8 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -138,6 +140,21 @@ fun AppTheme(content: @Composable () -> Unit) {
         2 -> lightScheme(accent)
         3 -> darkScheme(accent, true)
         else -> darkScheme(accent, false)
+    }
+    // Status bar and navigation bar follow the app theme: dark icons on the light theme, light icons
+    // on dark themes (on the light theme the clock and battery icons used to be invisible).
+    val view = androidx.compose.ui.platform.LocalView.current
+    if (!view.isInEditMode) {
+        val bg = scheme.background
+        val lightBars = bg.luminance() > 0.5f
+        androidx.compose.runtime.SideEffect {
+            val window = (view.context as? android.app.Activity)?.window ?: return@SideEffect
+            window.statusBarColor = bg.toArgb()
+            window.navigationBarColor = bg.toArgb()
+            val ctl = androidx.core.view.WindowCompat.getInsetsController(window, view)
+            ctl.isAppearanceLightStatusBars = lightBars
+            ctl.isAppearanceLightNavigationBars = lightBars
+        }
     }
     MaterialTheme(colorScheme = scheme, content = content)
 }

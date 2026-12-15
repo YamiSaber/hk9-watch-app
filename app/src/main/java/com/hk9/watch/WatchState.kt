@@ -15,8 +15,9 @@ import java.util.Locale
 
 enum class Conn { DISCONNECTED, SCANNING, CONNECTING, CONNECTED }
 
+/** [charger] = taken while the watch was on the charger. Kept and saved, only hidden from charts. */
 data class Sample(val timeMillis: Long, val steps: Int?, val bpm: Int?,
-                  val spo2: Int? = null, val bp: String? = null)
+                  val spo2: Int? = null, val bp: String? = null, val charger: Boolean = false)
 
 /** One sleep stage from the watch. type 1 = light, 2 = deep, anything else = awake. */
 data class SleepSeg(val start: Long, val type: Int, val minutes: Int) {
@@ -85,6 +86,8 @@ object WatchState {
     private val main = Handler(Looper.getMainLooper())
     private var file: File? = null
     private const val KEEP_DAYS = 60
+    /** About 60 days of readings every few minutes (steps, heart, oxygen, pressure). */
+    private const val MAX_SAMPLES = 60_000
 
     fun set(block: (UiState) -> UiState) = ui.update(block)
 
@@ -123,6 +126,7 @@ object WatchState {
                     if (o.has("h")) o.getInt("h") else null,
                     if (o.has("o")) o.getInt("o") else null,
                     if (o.has("b")) o.getString("b") else null,
+                    o.optInt("c", 0) == 1,
                 ))
             }
             ui.update { it.copy(history = mergeAll(it.history + list)) }
@@ -232,16 +236,19 @@ object WatchState {
     private fun kindKey(s: Sample): Int = (if (s.steps != null) 1 else 0) or (if (s.bpm != null) 2 else 0) or
         (if (s.spo2 != null) 4 else 0) or (if (s.bp != null) 8 else 0)
 
-    /** Newest first, duplicates removed (same time and same kind), 60 days max. Linear time. */
+    /**
+     * Newest first, duplicates removed (same time and same kind), 60 days kept.
+     * The old 5000-reading cap cut history to about 2 weeks; the cap is now only a safety net.
+     */
     private fun mergeAll(all: List<Sample>): List<Sample> {
         val cutoff = System.currentTimeMillis() - KEEP_DAYS * 24L * 3600_000L
         val seen = HashSet<Long>(all.size * 2)
-        val out = ArrayList<Sample>(minOf(all.size, 5000))
+        val out = ArrayList<Sample>(minOf(all.size, MAX_SAMPLES))
         for (s in all.sortedByDescending { it.timeMillis }) {
             if (s.timeMillis < cutoff) continue
             if (!seen.add(s.timeMillis * 16 + kindKey(s))) continue
             out.add(s)
-            if (out.size >= 5000) break
+            if (out.size >= MAX_SAMPLES) break
         }
         return out
     }
@@ -258,6 +265,7 @@ object WatchState {
                     s.bpm?.let { o.put("h", it) }
                     s.spo2?.let { o.put("o", it) }
                     s.bp?.let { o.put("b", it) }
+                    if (s.charger) o.put("c", 1)
                     arr.put(o)
                 }
                 val tmp = File(f.parentFile, "history.tmp")
@@ -281,13 +289,63 @@ object WatchState {
     private var cacheIn: List<Sample>? = null
     private var cacheOut: List<Sample> = emptyList()
 
-    /** History for charts: sensor-error values removed (never real readings, however unusual). */
+    /**
+     * History for charts: charger readings, sensor errors and not-worn readings left out.
+     * Nothing is deleted – switch "Hide…" off in Settings to see every raw value.
+     */
     fun display(history: List<Sample>): List<Sample> {
         if (!hideSuspicious) return history
         if (history === cacheIn) return cacheOut
-        val out = cleanVitals(history)
+        val off = notWornTimes(history)
+        val out = cleanVitals(history.mapNotNull { s ->
+            if (s.charger || s.timeMillis in off) {
+                if (s.steps != null) s.copy(bpm = null, spo2 = null, bp = null, charger = false) else null
+            } else s
+        })
         cacheIn = history; cacheOut = out
         return out
+    }
+
+    // ---------- watch not worn ----------
+
+    /**
+     * Times of readings taken while the watch was most likely lying on a table: three or more
+     * heart readings in a row with exactly the same value, over at least 20 minutes, with no
+     * steps in between. A real pulse always moves a little, so this doesn't catch real readings.
+     * First version – it will be tuned with the watch-on-table test log.
+     */
+    fun notWornTimes(history: List<Sample>): Set<Long> {
+        val hr = history.filter { it.bpm != null && !it.charger }.sortedBy { it.timeMillis }
+        if (hr.size < 3) return emptySet()
+        val stepTimes = history.filter { (it.steps ?: 0) > 0 }.map { it.timeMillis }.sorted()
+        fun stepsBetween(a: Long, b: Long): Boolean {
+            var lo = 0; var hi = stepTimes.size
+            while (lo < hi) { val m = (lo + hi) / 2; if (stepTimes[m] < a) lo = m + 1 else hi = m }
+            return lo < stepTimes.size && stepTimes[lo] <= b
+        }
+        val spans = ArrayList<LongArray>()
+        var i = 0
+        while (i < hr.size) {
+            var j = i
+            while (j + 1 < hr.size && hr[j + 1].bpm == hr[i].bpm && hr[j + 1].timeMillis - hr[j].timeMillis < 3 * 3600_000L) j++
+            val a = hr[i].timeMillis; val b = hr[j].timeMillis
+            if (j - i + 1 >= 3 && b - a >= 20 * 60_000L && !stepsBetween(a, b)) spans.add(longArrayOf(a, b))
+            i = j + 1
+        }
+        if (spans.isEmpty()) return emptySet()
+        val out = HashSet<Long>()
+        for (s in history) {
+            if (s.bpm == null && s.spo2 == null && s.bp == null) continue
+            if (spans.any { s.timeMillis in it[0]..it[1] }) out.add(s.timeMillis)
+        }
+        return out
+    }
+
+    /** True when the newest heart reading (last 2 hours) looks like the watch is off the wrist. */
+    fun notWornNow(history: List<Sample>): Boolean {
+        val latest = history.filter { it.bpm != null && !it.charger }.maxByOrNull { it.timeMillis } ?: return false
+        if (System.currentTimeMillis() - latest.timeMillis > 2 * 3600_000L) return false
+        return latest.timeMillis in notWornTimes(history)
     }
 
     /**

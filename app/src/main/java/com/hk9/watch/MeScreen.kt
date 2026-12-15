@@ -126,8 +126,8 @@ fun MeScreen(prefs: Prefs) {
         }
 
         Section("Data") {
-            SwitchRow("Hide charger readings & sensor errors", hideOdd,
-                sub = "Leaves out readings taken while the watch is on the charger, and sensor errors like 0 bpm. Unusual values are always shown because they may be real. Nothing is deleted.") {
+            SwitchRow("Hide charger, not-worn & sensor-error readings", hideOdd,
+                sub = "Leaves out readings taken on the charger or while the watch lies on a table (the same heart value again and again with no steps), and sensor errors like 0 bpm. Unusual values are always shown because they may be real. Nothing is deleted.") {
                 hideOdd = it; prefs.hideSuspicious = it; WatchState.hideSuspicious = it
                 WatchState.set { st -> st.copy(history = st.history.toList()) } // refresh charts
             }
