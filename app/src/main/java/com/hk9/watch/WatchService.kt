@@ -535,7 +535,6 @@ class WatchService : Service() {
         override fun run() {
             if (WatchState.ui.value.conn == Conn.CONNECTED) {
                 fetchActivity()
-                send(Protocol.batteryRequest())
                 if (Calendar.getInstance().get(Calendar.HOUR_OF_DAY) == 3) syncTime()
                 if (prefs.weatherOn && System.currentTimeMillis() - (WatchState.ui.value.weather?.updated ?: 0) > 3 * 3600_000L)
                     refreshWeather()
@@ -736,8 +735,10 @@ class WatchService : Service() {
                 }
             is Protocol.Report.HealthSample -> {
                 val t = r.time.timeInMillis
-                WatchState.addSample(Sample(t, r.steps.takeIf { it > 0 }, r.bpm))
-                WatchState.set { st ->
+                // Save every value in this frame, oxygen and pressure included (they used to be shown only).
+                val bp = if (r.sys != null && r.dia != null) "${r.sys}/${r.dia}" else null
+                WatchState.addSample(Sample(t, r.steps.takeIf { it > 0 }, r.bpm, r.spo2, bp, charger = onCharger(t)))
+                if (!onCharger(t)) WatchState.set { st ->
                     st.copy(
                         spo2 = r.spo2 ?: st.spo2,
                         bloodPressure = if (r.sys != null && r.dia != null) "${r.sys}/${r.dia}" else st.bloodPressure
@@ -776,6 +777,7 @@ class WatchService : Service() {
             is Protocol.Report.StepsTotal -> WatchState.set { it.copy(steps = r.steps) }
             is Protocol.Report.Spo2 -> {
                 WatchState.set { it.copy(spo2 = r.value) }
+                if (!WatchState.ui.value.measuringSpo2) saveLive(spo2 = r.value)
                 if (WatchState.ui.value.measuringSpo2 && r.value in 70..100) {
                     // A result arrived: finish right away and save it.
                     main.removeCallbacks(spo2Tick); send(Protocol.spo2Single(false))
@@ -798,9 +800,10 @@ class WatchService : Service() {
             }
             is Protocol.Report.HrSample -> {
                 val t = r.time.timeInMillis
-                if (onCharger(t)) return
-                WatchState.addSample(Sample(t, null, r.bpm))
+                val charger = onCharger(t)
+                WatchState.addSample(Sample(t, null, r.bpm, charger = charger))
                 if (t > prefs.lastHrSample) prefs.lastHrSample = t
+                if (charger) return
                 if (r.bpm in 20..250) {
                     // A saved reading taken during "Measuring…" counts as the result when there are no live values.
                     if (WatchState.ui.value.measuringHr && t >= hrStart - 120_000L && hrValues.isEmpty()) {
@@ -812,14 +815,16 @@ class WatchService : Service() {
             }
             is Protocol.Report.Spo2Sample -> {
                 val t = r.time.timeInMillis
-                if (onCharger(t)) return
-                WatchState.addSample(Sample(t, null, null, spo2 = r.value))
+                val charger = onCharger(t)
+                WatchState.addSample(Sample(t, null, null, spo2 = r.value, charger = charger))
+                if (charger) return
                 if (r.value in 50..100) showLatest(t) { it.copy(spo2 = r.value) }
             }
             is Protocol.Report.BpSample -> {
                 val t = r.time.timeInMillis
-                if (onCharger(t)) return
-                WatchState.addSample(Sample(t, null, null, bp = "${r.sys}/${r.dia}"))
+                val charger = onCharger(t)
+                WatchState.addSample(Sample(t, null, null, bp = "${r.sys}/${r.dia}", charger = charger))
+                if (charger) return
                 if (r.sys in 40..300 && r.dia in 20..200 && r.sys > r.dia) showLatest(t) { it.copy(bloodPressure = "${r.sys}/${r.dia}") }
             }
             is Protocol.Report.OtherSample ->
@@ -837,8 +842,10 @@ class WatchService : Service() {
                 WatchState.log("Watch camera button: ${if (r.on) "pressed" else "off"}")
                 WatchState.set { it.copy(cameraTriggers = it.cameraTriggers + 1) }
             }
-            is Protocol.Report.BloodPressure ->
+            is Protocol.Report.BloodPressure -> {
                 WatchState.set { it.copy(bloodPressure = "${r.sys}/${r.dia}") }
+                saveLive(bp = "${r.sys}/${r.dia}")
+            }
             is Protocol.Report.SleepSegment -> {
                 val t = r.time.timeInMillis
                 WatchState.addSleep(SleepSeg(t, r.type, r.minutes))
@@ -897,9 +904,33 @@ class WatchService : Service() {
     /** Ask the watch for its battery now (used when the app is opened). */
     fun refreshBattery() { if (WatchState.ui.value.conn == Conn.CONNECTED) send(Protocol.batteryRequest()) }
 
-    /** When the watch went on the charger (0 = not charging). Readings taken on the charger aren't real. */
+    /**
+     * When the watch went on the charger (0 = not charging). Readings taken on the charger aren't real,
+     * so they are saved with a "charger" mark (never dropped) and left out of the charts.
+     */
     private var chargingSince = 0L
-    private fun onCharger(t: Long) = prefs.hideSuspicious && chargingSince > 0 && t >= chargingSince - 5 * 60_000L
+    private fun onCharger(t: Long) = chargingSince > 0 && t >= chargingSince - 5 * 60_000L
+
+    /**
+     * Saves a live oxygen or pressure value that arrived outside a measurement started in the app
+     * (e.g. measured on the watch). Same value within 2 minutes = the same reading, saved once.
+     */
+    private var lastLiveSpo2 = 0 to 0L
+    private var lastLiveBp = "" to 0L
+    private fun saveLive(spo2: Int? = null, bp: String? = null) {
+        val now = System.currentTimeMillis()
+        val charger = onCharger(now)
+        if (spo2 != null && spo2 > 0) {
+            if (lastLiveSpo2.first == spo2 && now - lastLiveSpo2.second < 120_000L) return
+            lastLiveSpo2 = spo2 to now
+            WatchState.addSample(Sample(now, null, null, spo2 = spo2, charger = charger))
+        }
+        if (bp != null) {
+            if (lastLiveBp.first == bp && now - lastLiveBp.second < 120_000L) return
+            lastLiveBp = bp to now
+            WatchState.addSample(Sample(now, null, null, bp = bp, charger = charger))
+        }
+    }
 
     /** Show a history reading on screen if it's the newest one we have. */
     private fun showLatest(t: Long, update: (UiState) -> UiState) {
@@ -935,7 +966,6 @@ class WatchService : Service() {
         syncProfile()
         syncAlarms()
         fetchActivity()
-        send(Protocol.batteryRequest())
         main.postDelayed({
             if (lastRx >= start) {
                 WatchState.set { it.copy(syncing = false, syncNote = "Synced ✓", lastSync = System.currentTimeMillis()) }
@@ -996,6 +1026,8 @@ class WatchService : Service() {
 
     fun fetchActivity() {
         burst()
+        // Battery first: its reply tells us if the watch is on the charger before the readings arrive.
+        send(Protocol.batteryRequest())
         WatchState.set { it.copy(lastSync = System.currentTimeMillis()) }
         fun cal(ms: Long): Calendar? = if (ms <= 0) null else Calendar.getInstance().apply { timeInMillis = ms }
         send(Protocol.requestFitness(cal(prefs.lastStepSample), cal(prefs.lastHrSample)), "Fetch steps & heart rate")

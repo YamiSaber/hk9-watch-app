@@ -69,7 +69,7 @@ object Updater {
                     if (a.optString("name").endsWith(".apk")) { url = a.optString("browser_download_url"); size = a.optLong("size") }
                 }
                 val rel = Release(code, json.optString("name", tag), json.optString("body"), url, size)
-                val newer = code > currentCode(app) && url.isNotEmpty()
+                val newer = code > currentCode(app) && url.isNotEmpty() && trustedHost(URL(url))
                 done {
                     it.copy(checking = false, available = if (newer) rel else null,
                         message = if (newer) null else "You have the latest version.", lastCheck = System.currentTimeMillis())
@@ -109,7 +109,12 @@ object Updater {
                     c.connectTimeout = 15_000; c.readTimeout = 30_000
                     c.setRequestProperty("User-Agent", "HK9Watch")
                     val code = c.responseCode
-                    if (code in 300..399 && hops < 5) { url = URL(url, c.getHeaderField("Location")); c.disconnect(); hops++; continue }
+                    if (code in 300..399 && hops < 5) {
+                        val next = URL(url, c.getHeaderField("Location")); c.disconnect()
+                        if (!trustedHost(next)) throw IllegalStateException("unexpected download address")
+                        url = next; hops++; continue
+                    }
+                    if (code != 200) throw IllegalStateException("server answered $code")
                     break
                 }
                 val total = if (c.contentLengthLong > 0) c.contentLengthLong else rel.size
@@ -126,6 +131,9 @@ object Updater {
                     }
                 }
                 c.disconnect()
+                // Safety checks before Android's installer opens it.
+                if (rel.size > 0 && out.length() != rel.size) { out.delete(); throw IllegalStateException("incomplete download, try again") }
+                verifyApk(app, out)
                 done { it.copy(progress = null) }
                 main.post {
                     val uri = FileProvider.getUriForFile(app, "${app.packageName}.updates", out)
@@ -139,4 +147,34 @@ object Updater {
     }
 
     private fun done(block: (State) -> State) { main.post { state.update(block) } }
+
+    /** Downloads only come from GitHub, over HTTPS. */
+    private fun trustedHost(u: URL): Boolean = u.protocol == "https" && (u.host == "github.com" ||
+        u.host.endsWith(".githubusercontent.com") || u.host == "api.github.com")
+
+    /**
+     * The file must be this app (same package name), newer than what's installed, and signed with
+     * the same key. Android also checks the key, but this gives a clear message instead of a failed install.
+     */
+    private fun verifyApk(ctx: Context, apk: File) {
+        val pm = ctx.packageManager
+        val flags = if (Build.VERSION.SDK_INT >= 28) android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES
+            else @Suppress("DEPRECATION") android.content.pm.PackageManager.GET_SIGNATURES
+        val info = pm.getPackageArchiveInfo(apk.path, flags)
+        fun bad(why: String): Nothing { apk.delete(); throw IllegalStateException(why) }
+        if (info == null) bad("the file isn't a valid app")
+        if (info.packageName != ctx.packageName) bad("the file is a different app")
+        val newCode = if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else @Suppress("DEPRECATION") info.versionCode.toLong()
+        if (newCode <= currentCode(ctx)) bad("the file isn't newer than this version")
+        val installed = pm.getPackageInfo(ctx.packageName, flags)
+        fun certs(p: android.content.pm.PackageInfo): Set<String> = if (Build.VERSION.SDK_INT >= 28) {
+            val si = p.signingInfo ?: return emptySet()
+            (if (si.hasMultipleSigners()) si.apkContentsSigners else si.signingCertificateHistory)
+                ?.map { it.toCharsString() }?.toSet() ?: emptySet()
+        } else @Suppress("DEPRECATION") (p.signatures?.map { it.toCharsString() }?.toSet() ?: emptySet())
+        val mine = certs(installed); val theirs = certs(info)
+        // Archive info may not include signatures on some phones; then Android's installer checks it.
+        if (mine.isNotEmpty() && theirs.isNotEmpty() && mine.intersect(theirs).isEmpty())
+            bad("the update is signed with a different key – install it manually from GitHub")
+    }
 }

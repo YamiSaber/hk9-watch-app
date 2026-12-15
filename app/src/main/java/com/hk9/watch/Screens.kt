@@ -295,18 +295,27 @@ private fun RingsCard(st: UiState, prefs: Prefs, onClick: () -> Unit) {
 
 @Composable
 private fun HealthTiles(st: UiState, openHealth: (Int) -> Unit, openDevice: () -> Unit) {
+    // Watch lying on a table: don't show its readings as yours, wait for the user instead.
+    val notWorn = remember(st.history) { WatchState.hideSuspicious && WatchState.notWornNow(st.history) }
+    val paused = notWorn || st.charging
+    if (paused) Hint(if (st.charging) "Watch is charging – health readings resume when you wear it again."
+        else "Waiting for you – the watch doesn't seem to be on your wrist, so its readings are paused.",
+        Warn, Modifier.padding(horizontal = 22.dp, vertical = 4.dp))
+    val hr = st.heartRate.takeIf { !paused }
+    val ox = st.spo2.takeIf { !paused }
+    val bp = st.bloodPressure.takeIf { !paused }
     Row(Modifier.padding(horizontal = 14.dp, vertical = 5.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        HealthTile(Icons.Filled.Favorite, HeartColor, "Heart rate", st.heartRate?.toString() ?: "–", "bpm",
-            Modifier.weight(1f)) { openHealth(1) }
-        HealthTile(Icons.Filled.WaterDrop, OxygenColor, "Blood oxygen", st.spo2?.toString() ?: "–", "%",
-            Modifier.weight(1f)) { openHealth(2) }
+        HealthTile(Icons.Filled.Favorite, HeartColor, "Heart rate", hr?.toString() ?: "–", "bpm",
+            Modifier.weight(1f), Ranges.heart(hr)) { openHealth(1) }
+        HealthTile(Icons.Filled.WaterDrop, OxygenColor, "Blood oxygen", ox?.toString() ?: "–", "%",
+            Modifier.weight(1f), Ranges.oxygen(ox)) { openHealth(2) }
     }
     Row(Modifier.padding(horizontal = 14.dp, vertical = 5.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        HealthTile(Icons.Filled.Bloodtype, PressureColor, "Blood pressure", st.bloodPressure ?: "–", "mmHg",
-            Modifier.weight(1f)) { openHealth(3) }
+        HealthTile(Icons.Filled.Bloodtype, PressureColor, "Blood pressure", bp ?: "–", "mmHg",
+            Modifier.weight(1f), Ranges.pressure(bp)) { openHealth(3) }
         HealthTile(if (st.charging) Icons.Filled.BatteryChargingFull else Icons.Filled.BatteryStd,
             when { (st.battery ?: 100) <= 15 -> Bad; (st.battery ?: 100) <= 35 -> Warn; else -> Good },
-            "Watch battery", st.battery?.toString() ?: "–", "%", Modifier.weight(1f), openDevice)
+            "Watch battery", st.battery?.toString() ?: "–", "%", Modifier.weight(1f), onClick = openDevice)
     }
 }
 
@@ -489,7 +498,7 @@ private fun RingLegend(label: String, value: String, unit: String, color: Color)
 
 @Composable
 private fun HealthTile(icon: ImageVector, color: Color, label: String, value: String, unit: String,
-                       modifier: Modifier, onClick: () -> Unit) {
+                       modifier: Modifier, range: Ranges.Label? = null, onClick: () -> Unit) {
     Tile(modifier, onClick) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(18.dp))
@@ -502,6 +511,7 @@ private fun HealthTile(icon: ImageVector, color: Color, label: String, value: St
             Text(unit, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(bottom = 5.dp))
         }
+        range?.let { Pill(it.text, it.color) }
     }
 }
 
@@ -588,9 +598,9 @@ fun HealthScreen(prefs: Prefs, startMetric: Int = 0) {
         if (uri != null) try {
             val f = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US)
             ctx.contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { out ->
-                out.write("time,steps,heart_bpm,spo2_percent,blood_pressure\n")
+                out.write("time,steps,heart_bpm,spo2_percent,blood_pressure,on_charger\n")
                 st.history.sortedBy { it.timeMillis }.forEach { s ->
-                    out.write("${f.format(Date(s.timeMillis))},${s.steps ?: ""},${s.bpm ?: ""},${s.spo2 ?: ""},${s.bp ?: ""}\n")
+                    out.write("${f.format(Date(s.timeMillis))},${s.steps ?: ""},${s.bpm ?: ""},${s.spo2 ?: ""},${s.bp ?: ""},${if (s.charger) "yes" else ""}\n")
                 }
             }
             WatchState.log("Exported ${st.history.size} readings")
@@ -658,8 +668,9 @@ fun HealthScreen(prefs: Prefs, startMetric: Int = 0) {
             val tf = SimpleDateFormat("HH:mm", Locale.getDefault())
             if (rows.isEmpty()) item { Hint("Nothing saved for this day yet.", modifier = Modifier.padding(horizontal = 24.dp)) }
             items(rows) { s ->
-                Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 7.dp)) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(tf.format(Date(s.timeMillis)), Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Ranges.forMetric(metric, s)?.let { Pill(it.text, it.color); Gap(8) }
                     Text(when (metric) {
                         0 -> "${s.steps} steps"; 1 -> "${s.bpm} bpm"; 2 -> "${s.spo2}%"; else -> "${s.bp} mmHg"
                     }, fontWeight = FontWeight.SemiBold, color = color)

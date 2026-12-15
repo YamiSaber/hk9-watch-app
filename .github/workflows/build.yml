@@ -52,10 +52,13 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          # Version comes from gradle.properties (appVersion), so the tag always matches the app.
+          BASE="$(grep -E '^appVersion=' gradle.properties | cut -d= -f2 | tr -d '[:space:]')"
           CODE=$((100 + GITHUB_RUN_NUMBER))
-          TAG="v2.2-b${CODE}"
+          TAG="v${BASE}-b${CODE}"
           MSG="$(git log -1 --pretty=%B)"
-          gh release create "$TAG" HK9-Watch.apk --title "HK9 Watch 2.2.${GITHUB_RUN_NUMBER}" --notes "$MSG"
+          # Tag the exact commit that was built; the app reads the number after "b" as the version code.
+          gh release create "$TAG" HK9-Watch.apk --target "$GITHUB_SHA" --title "HK9 Watch ${BASE}.${GITHUB_RUN_NUMBER}" --notes "$MSG"
 
       - name: Report build errors as an issue
         if: failure()

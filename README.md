@@ -1,4 +1,4 @@
-# HK9 Watch – custom app for the HK9 Ultra 2 (v2.0)
+# HK9 Watch – custom app for the HK9 Ultra 2 (v2.3)
 
 An Android app that replaces WearFit Pro for the everyday features: no account, no ads, no cloud.
 
@@ -16,6 +16,28 @@ Battery saver refreshes less often; the Bluetooth link stays at normal speed. A 
 When pairing, tap Connect / ✓ on the watch – the app shows a reminder until the watch answers.
 
 The watch's music buttons (play/pause, next, previous) control music on the phone.
+
+## What's new in 2.3
+
+- **Every oxygen and blood-pressure reading is saved** – also ones measured on the watch itself and ones
+  that arrive inside the combined health message (before, some were only shown, never saved).
+- **Charger readings are kept, not thrown away.** They're saved with an "on charger" mark, left out of the
+  charts, and listed in the CSV export (`on_charger` column). The battery is checked before each sync so
+  the app knows if the watch is on the charger.
+- **"Waiting for you" when the watch isn't worn.** If the watch reports the same heart value again and
+  again with no steps (lying on a table), the Today tiles pause and those readings are left out of the
+  charts. First version – it will be tuned with your watch-on-table test log.
+- **Real 60-day history.** The old 5,000-reading limit cut history to about two weeks.
+- **Colour labels** (Normal / Low / High …) on heart rate, oxygen and pressure, on Today and in the
+  readings list. Labels only describe a value – nothing is ever hidden for being unusual.
+- **Light theme fix:** the status bar and navigation bar icons are now visible on the light theme.
+- **Safer updates:** downloads only from GitHub over HTTPS, size check, and the app checks the file is
+  this app, newer, and signed with the same key before the installer opens.
+- **Cleaner "Send log":** message texts, caller names, phone numbers, e-mails, Bluetooth addresses and
+  your weather city are removed before anything goes to the public GitHub page.
+
+All the "Hide…" filtering can be switched off in Settings → Data to see every raw value.
+Nothing is ever deleted by these filters.
 
 ## Build the APK (Windows)
 

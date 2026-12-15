@@ -13,12 +13,32 @@ import android.os.Build
 object Feedback {
     private const val NEW_ISSUE = "https://github.com/YamiSaber/hk9-watch-app/issues/new"
 
-    /** Removes notification/call text and Bluetooth addresses from log lines. */
+    /**
+     * Makes a log safe to post publicly. Removed: notification and call frames (message text,
+     * caller names), the weather city frame, raw continuation chunks that may carry the rest of
+     * a long message, and any line quoting a notification. Masked: Bluetooth addresses, phone
+     * numbers and e-mail addresses.
+     */
     fun clean(lines: List<String>): List<String> {
         val mac = Regex("([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}")
         val notifFrame = Regex("TX(\\(raw\\))? AB [0-9A-F]{2} [0-9A-F]{2} FF 72")
-        return lines.filterNot { notifFrame.containsMatchIn(it) }
-            .map { mac.replace(it, "XX:XX:XX:XX:XX:XX") }
+        val cityFrame = Regex("TX(\\(raw\\))? EA [0-9A-F]{2} [0-9A-F]{2} FF 7E 01")
+        // A raw write that doesn't start a frame is the tail of a long one (possibly a message).
+        val tailChunk = Regex("TX\\(raw\\) (?!AB |EA )[0-9A-F]{2}")
+        val phone = Regex("\\+?\\d[\\d \\-]{7,}\\d")
+        val email = Regex("[\\w.+-]+@[\\w-]+\\.[\\w.]+")
+        return lines.filterNot {
+            notifFrame.containsMatchIn(it) || cityFrame.containsMatchIn(it) || tailChunk.containsMatchIn(it) ||
+                it.contains("Notification:", ignoreCase = true) || it.contains("Incoming call", ignoreCase = true)
+        }.map { line ->
+            var l = mac.replace(line, "XX:XX:XX:XX:XX:XX")
+            // Hex dumps look like numbers; only mask outside them.
+            if (!l.contains(" TX ") && !l.contains(" RX ") && !l.contains("TX(raw)")) {
+                l = phone.replace(l, "[number]")
+                l = email.replace(l, "[email]")
+            }
+            l
+        }
     }
 
     private fun deviceInfo(ctx: Context, st: UiState) = listOf(
@@ -43,6 +63,7 @@ object Feedback {
                 "problem" -> append("**What went wrong?**\n\n${note}\n\n")
                 else -> append("**What were you doing?** ${note}\n\n")
             }
+            append("_This page is public. Message texts, caller names, phone numbers, e-mails, Bluetooth addresses and your city were removed from the log._\n\n")
             append("<details><summary>Device</summary>\n\n```\n${deviceInfo(ctx, st)}\n```\n</details>\n\n")
             if (kind != "idea") append("<details><summary>Log (newest first)</summary>\n\n```\n${log.take(5500)}\n```\n</details>\n")
         }
