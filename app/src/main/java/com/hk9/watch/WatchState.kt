@@ -54,6 +54,8 @@ data class UiState(
     val cameraTriggers: Int = 0,
     val features: String? = null,
     val screen: String? = null,
+    /** Watch chip family, worked out from its Bluetooth services (decides if own faces are possible later). */
+    val family: String? = null,
     val lastHealthTime: Long = 0L,
     val spo2Supported: Boolean? = null,
     val weatherSupported: Boolean? = null,
@@ -111,6 +113,7 @@ object WatchState {
     /** Load saved history once (called from the activity and the service). */
     fun attach(ctx: Context) {
         if (file != null) return
+        tableWindows = parseWindows(Prefs(ctx).tableWindows)
         val f = File(ctx.applicationContext.filesDir, "history.json")
         file = f
         loadSleep(ctx)
@@ -220,7 +223,7 @@ object WatchState {
     private val pendingSamples = ArrayList<Sample>()
     private val sampleFlush = Runnable {
         val batch = synchronized(pendingSamples) { pendingSamples.toList().also { pendingSamples.clear() } }
-        if (batch.isNotEmpty()) { ui.update { st -> st.copy(history = mergeAll(st.history + batch)) }; scheduleSave() }
+        if (batch.isNotEmpty()) { ui.update { st -> st.copy(history = mergeAll(batch.reversed() + st.history)) }; scheduleSave() }
     }
 
     fun addSample(s: Sample) {
@@ -233,22 +236,31 @@ object WatchState {
         scheduleSave()
     }
 
-    private fun kindKey(s: Sample): Int = (if (s.steps != null) 1 else 0) or (if (s.bpm != null) 2 else 0) or
-        (if (s.spo2 != null) 4 else 0) or (if (s.bp != null) 8 else 0)
+    /** Two readings are the same only when the time and every health value match. */
+    private data class ReadingKey(val t: Long, val bpm: Int?, val spo2: Int?, val bp: String?)
 
     /**
-     * Newest first, duplicates removed (same time and same kind), 60 days kept.
-     * The old 5000-reading cap cut history to about 2 weeks; the cap is now only a safety net.
+     * Newest first, 60 days kept. Only exact repeats are dropped: the watch stamps some readings with
+     * the hour only, so a later, different value with the same time is a new reading and is kept.
+     * For repeats the highest step count wins (it grows during the hour) and a charger mark stays.
      */
-    private fun mergeAll(all: List<Sample>): List<Sample> {
+    internal fun mergeAll(all: List<Sample>): List<Sample> {
         val cutoff = System.currentTimeMillis() - KEEP_DAYS * 24L * 3600_000L
-        val seen = HashSet<Long>(all.size * 2)
+        val at = HashMap<ReadingKey, Int>(all.size * 2)
         val out = ArrayList<Sample>(minOf(all.size, MAX_SAMPLES))
         for (s in all.sortedByDescending { it.timeMillis }) {
             if (s.timeMillis < cutoff) continue
-            if (!seen.add(s.timeMillis * 16 + kindKey(s))) continue
-            out.add(s)
+            val key = ReadingKey(s.timeMillis, s.bpm, s.spo2, s.bp)
+            val i = at[key]
+            if (i != null) {
+                val o = out[i]
+                val steps = listOfNotNull(o.steps, s.steps).maxOrNull()
+                if (steps != o.steps || (s.charger && !o.charger)) out[i] = o.copy(steps = steps, charger = o.charger || s.charger)
+                continue
+            }
             if (out.size >= MAX_SAMPLES) break
+            at[key] = out.size
+            out.add(s)
         }
         return out
     }
@@ -287,56 +299,76 @@ object WatchState {
     /** Off = show everything exactly as the watch sent it. Raw data is never deleted. */
     @Volatile var hideSuspicious = true
     private var cacheIn: List<Sample>? = null
+    private var cacheSleep: List<SleepSeg>? = null
+    private var cacheWindows: List<LongRange>? = null
     private var cacheOut: List<Sample> = emptyList()
 
     /**
-     * History for charts: charger readings, sensor errors and not-worn readings left out.
-     * Nothing is deleted – switch "Hide…" off in Settings to see every raw value.
+     * History for charts: charger readings, sensor errors, table-test readings and heart readings
+     * that are very likely "not worn" left out. Nothing is deleted – switch "Hide…" off in Settings
+     * to see every raw value.
      */
     fun display(history: List<Sample>): List<Sample> {
         if (!hideSuspicious) return history
-        if (history === cacheIn) return cacheOut
-        val off = notWornTimes(history)
-        val out = cleanVitals(history.mapNotNull { s ->
-            if (s.charger || s.timeMillis in off) {
-                if (s.steps != null) s.copy(bpm = null, spo2 = null, bp = null, charger = false) else null
-            } else s
-        })
-        cacheIn = history; cacheOut = out
+        val sleep = ui.value.sleep
+        if (history === cacheIn && sleep === cacheSleep && tableWindows === cacheWindows) return cacheOut
+        val out = wornOnly(history, sleep)
+        cacheIn = history; cacheSleep = sleep; cacheWindows = tableWindows; cacheOut = out
         return out
+    }
+
+    /** Readings taken on the wrist. Oxygen and pressure are never left out because of a "not worn" guess. */
+    internal fun wornOnly(history: List<Sample>, sleep: List<SleepSeg>): List<Sample> {
+        val off = notWornTimes(history, sleep)
+        return cleanVitals(history.mapNotNull { s ->
+            when {
+                s.charger || inTableTest(s.timeMillis) ->
+                    if (s.steps != null) s.copy(bpm = null, spo2 = null, bp = null, charger = false) else null
+                s.bpm != null && s.timeMillis in off ->
+                    if (s.steps == null && s.spo2 == null && s.bp == null) null else s.copy(bpm = null)
+                else -> s
+            }
+        })
     }
 
     // ---------- watch not worn ----------
 
+    /** Times the user told us the watch was on a table (Device → Table test). */
+    @Volatile var tableWindows: List<LongRange> = emptyList()
+    fun parseWindows(s: String): List<LongRange> = s.split(';').mapNotNull {
+        val a = it.substringBefore('-').toLongOrNull(); val b = it.substringAfter('-').toLongOrNull()
+        if (a != null && b != null && b >= a) a..b else null
+    }
+    fun inTableTest(t: Long) = tableWindows.any { t in it }
+
     /**
-     * Times of readings taken while the watch was most likely lying on a table: three or more
-     * heart readings in a row with exactly the same value, over at least 20 minutes, with no
-     * steps in between. A real pulse always moves a little, so this doesn't catch real readings.
-     * First version – it will be tuned with the watch-on-table test log.
+     * Times of heart readings taken while the watch was very likely lying on a table.
+     * Strict on purpose, because a calm or sleeping pulse can really stay the same for a while:
+     * at least 8 identical readings in a row over 90 minutes or more, in hours without any steps,
+     * not during recorded sleep, and never for unusual values. Only heart readings are left out,
+     * and the readings list still shows them with a "Not worn?" mark.
      */
-    fun notWornTimes(history: List<Sample>): Set<Long> {
-        val hr = history.filter { it.bpm != null && !it.charger }.sortedBy { it.timeMillis }
-        if (hr.size < 3) return emptySet()
-        val stepTimes = history.filter { (it.steps ?: 0) > 0 }.map { it.timeMillis }.sorted()
-        fun stepsBetween(a: Long, b: Long): Boolean {
-            var lo = 0; var hi = stepTimes.size
-            while (lo < hi) { val m = (lo + hi) / 2; if (stepTimes[m] < a) lo = m + 1 else hi = m }
-            return lo < stepTimes.size && stepTimes[lo] <= b
-        }
-        val spans = ArrayList<LongArray>()
+    fun notWornTimes(history: List<Sample>, sleep: List<SleepSeg> = ui.value.sleep): Set<Long> {
+        val hr = history.filter { it.bpm != null && !it.charger && !inTableTest(it.timeMillis) }.sortedBy { it.timeMillis }
+        if (hr.size < 8) return emptySet()
+        // The watch stamps steps with the start of the hour, so compare whole hours.
+        val tz = java.util.TimeZone.getDefault()
+        fun hourOf(t: Long) = Math.floorDiv(t + tz.getOffset(t), 3600_000L)
+        val stepHours = HashSet<Long>()
+        for (s in history) if ((s.steps ?: 0) > 0) stepHours.add(hourOf(s.timeMillis))
+        val nights = nights(sleep)
+        fun worn(s: Sample) = s.bpm!! !in 45..110 || hourOf(s.timeMillis) in stepHours ||
+            nights.any { s.timeMillis in it.start..it.end }
+        val out = HashSet<Long>()
         var i = 0
         while (i < hr.size) {
+            if (worn(hr[i])) { i++; continue }
             var j = i
-            while (j + 1 < hr.size && hr[j + 1].bpm == hr[i].bpm && hr[j + 1].timeMillis - hr[j].timeMillis < 3 * 3600_000L) j++
-            val a = hr[i].timeMillis; val b = hr[j].timeMillis
-            if (j - i + 1 >= 3 && b - a >= 20 * 60_000L && !stepsBetween(a, b)) spans.add(longArrayOf(a, b))
+            while (j + 1 < hr.size && hr[j + 1].bpm == hr[i].bpm && !worn(hr[j + 1]) &&
+                hr[j + 1].timeMillis - hr[j].timeMillis < 3 * 3600_000L) j++
+            if (j - i + 1 >= 8 && hr[j].timeMillis - hr[i].timeMillis >= 90 * 60_000L)
+                for (k in i..j) out.add(hr[k].timeMillis)
             i = j + 1
-        }
-        if (spans.isEmpty()) return emptySet()
-        val out = HashSet<Long>()
-        for (s in history) {
-            if (s.bpm == null && s.spo2 == null && s.bp == null) continue
-            if (spans.any { s.timeMillis in it[0]..it[1] }) out.add(s.timeMillis)
         }
         return out
     }
@@ -346,6 +378,20 @@ object WatchState {
         val latest = history.filter { it.bpm != null && !it.charger }.maxByOrNull { it.timeMillis } ?: return false
         if (System.currentTimeMillis() - latest.timeMillis > 2 * 3600_000L) return false
         return latest.timeMillis in notWornTimes(history)
+    }
+
+    /** The middle 80% of the last 30 days (today not counted), or null until there are 7 days of readings. */
+    fun usualRange(history: List<Sample>, pick: (Sample) -> Int?): IntRange? {
+        val from = startOfDay(30); val to = startOfDay(0)
+        val days = HashSet<Long>(); val vals = ArrayList<Int>()
+        for (s in history) {
+            if (s.timeMillis < from || s.timeMillis >= to) continue
+            val v = pick(s) ?: continue
+            vals.add(v); days.add((s.timeMillis - from) / 86_400_000L)
+        }
+        if (days.size < 7 || vals.size < 20) return null
+        vals.sort()
+        return vals[vals.size / 10]..vals[vals.size - 1 - vals.size / 10]
     }
 
     /**

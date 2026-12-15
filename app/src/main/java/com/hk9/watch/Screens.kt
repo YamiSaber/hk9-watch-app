@@ -295,13 +295,17 @@ private fun RingsCard(st: UiState, prefs: Prefs, onClick: () -> Unit) {
 
 @Composable
 private fun HealthTiles(st: UiState, openHealth: (Int) -> Unit, openDevice: () -> Unit) {
-    // Watch lying on a table: don't show its readings as yours, wait for the user instead.
-    val notWorn = remember(st.history) { WatchState.hideSuspicious && WatchState.notWornNow(st.history) }
-    val paused = notWorn || st.charging
-    if (paused) Hint(if (st.charging) "Watch is charging – health readings resume when you wear it again."
-        else "Waiting for you – the watch doesn't seem to be on your wrist, so its readings are paused.",
+    // Watch lying on a table: don't show its pulse as yours. Oxygen and pressure always stay visible.
+    val notWorn = remember(st.history, st.sleep) { WatchState.hideSuspicious && WatchState.notWornNow(st.history) }
+    val test by TableTest.state.collectAsStateWithLifecycle()
+    val paused = test.running || st.charging
+    if (paused || notWorn) Hint(when {
+        st.charging -> "Watch is charging – health readings resume when you wear it again."
+        test.running -> "Table test running – health readings resume when it ends."
+        else -> "Waiting for you – the watch doesn't seem to be on your wrist, so heart rate is paused."
+    },
         Warn, Modifier.padding(horizontal = 22.dp, vertical = 4.dp))
-    val hr = st.heartRate.takeIf { !paused }
+    val hr = st.heartRate.takeIf { !paused && !notWorn }
     val ox = st.spo2.takeIf { !paused }
     val bp = st.bloodPressure.takeIf { !paused }
     Row(Modifier.padding(horizontal = 14.dp, vertical = 5.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -608,6 +612,10 @@ fun HealthScreen(prefs: Prefs, startMetric: Int = 0) {
     }
 
     val color = listOf(RingMove, HeartColor, OxygenColor, PressureColor, SleepColor)[metric.coerceIn(0, 4)]
+    // Heart readings left out of the chart as "not worn" stay visible in the list, with a mark.
+    val maybeOff = remember(st.history, st.sleep) {
+        if (WatchState.hideSuspicious) WatchState.notWornTimes(st.history, st.sleep) else emptySet()
+    }
     val dayLabel = when (daysAgo) {
         0 -> "Today"; 1 -> "Yesterday"
         else -> SimpleDateFormat("EEE d MMM", Locale.getDefault()).format(Date(WatchState.startOfDay(daysAgo)))
@@ -664,13 +672,17 @@ fun HealthScreen(prefs: Prefs, startMetric: Int = 0) {
                 0 -> { s -> s.steps != null }; 1 -> { s -> s.bpm != null }
                 2 -> { s -> s.spo2 != null }; else -> { s -> s.bp != null }
             }
-            val rows = WatchState.display(st.history).filter { it.timeMillis in start until end && pick(it) }
+            val shown = WatchState.display(st.history).filter { it.timeMillis in start until end && pick(it) }
+            val marked = if (metric != 1) emptyList() else st.history.filter {
+                it.timeMillis in start until end && it.bpm != null && !it.charger && it.timeMillis in maybeOff }
+            val rows = (shown + marked).sortedByDescending { it.timeMillis }
             val tf = SimpleDateFormat("HH:mm", Locale.getDefault())
             if (rows.isEmpty()) item { Hint("Nothing saved for this day yet.", modifier = Modifier.padding(horizontal = 24.dp)) }
             items(rows) { s ->
                 Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(tf.format(Date(s.timeMillis)), Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Ranges.forMetric(metric, s)?.let { Pill(it.text, it.color); Gap(8) }
+                    if (metric == 1 && s.timeMillis in maybeOff) { Pill("Not worn?", Warn); Gap(8) }
+                    else Ranges.forMetric(metric, s)?.let { Pill(it.text, it.color); Gap(8) }
                     Text(when (metric) {
                         0 -> "${s.steps} steps"; 1 -> "${s.bpm} bpm"; 2 -> "${s.spo2}%"; else -> "${s.bp} mmHg"
                     }, fontWeight = FontWeight.SemiBold, color = color)
@@ -699,36 +711,67 @@ private fun MetricChart(history: List<Sample>, metric: Int, spanDays: Int, daysA
         val f = SimpleDateFormat(if (n <= 7) "EEEEE" else "d", Locale.getDefault())
         (n - 1 downTo 0).map { d -> if (n <= 7 || d % 7 == 0) f.format(Date(WatchState.startOfDay(d))) else "" }
     }
+    val dayFmt = remember { SimpleDateFormat("EEE d MMM", Locale.getDefault()) }
+    fun dayName(i: Int) = dayFmt.format(Date(WatchState.startOfDay(n - 1 - i)))
     if (metric == 0) {
         if (week) {
             val v = remember(history, n) { WatchState.dailySteps(history, n) }
             Summary(listOf("Average" to "%,d".format(v.average().toInt()), "Best" to "%,d".format(v.maxOrNull() ?: 0),
                 "Goal days" to "${v.count { it >= prefs.stepGoal }}/$n"), color)
-            BarChart(v.map { it.toFloat() }, color, labels = weekLabels, highlight = n - 1, goal = prefs.stepGoal.toFloat())
+            BarChart(v.map { it.toFloat() }, color, labels = weekLabels, highlight = n - 1, goal = prefs.stepGoal.toFloat(),
+                valueText = { "${dayName(it)}: %,d steps".format(v[it]) })
         } else {
             val v = remember(history, daysAgo) { WatchState.hourlySteps(history, daysAgo) }
             val total = v.sum()
             Summary(listOf("Steps" to "%,d".format(total), "km" to "%.2f".format(kmFor(total, prefs)),
                 "kcal" to "%.0f".format(kcalFor(total, prefs))), color)
-            BarChart(v.map { it.toFloat() }, color,
+            BarChart(v.map { it.toFloat() }, color, valueText = { "%02d:00 – %02d:00: %,d steps".format(it, it + 1, v[it]) },
                 labels = listOf("00", "", "", "", "", "", "06", "", "", "", "", "", "12", "", "", "", "", "", "18", "", "", "", "", ""))
         }
         return
     }
+    val unit = when (metric) { 1 -> "bpm"; 2 -> "%"; else -> "mmHg" }
+    val lowPick: (Sample) -> Int? = { s -> if (metric == 3) s.bp?.substringAfter('/')?.toIntOrNull() else null }
+    /** Average; for pressure both numbers, like 124/79. */
+    fun avg(list: List<Sample>): String {
+        val up = list.mapNotNull(pick); if (up.isEmpty()) return "–"
+        val low = list.mapNotNull(lowPick)
+        return "${up.average().toInt()}" + if (low.isEmpty()) "" else "/${low.average().toInt()}"
+    }
+    // For pressure, lowest and highest show the whole reading (by its upper number).
+    fun text(s: Sample?): String = if (s == null) "–" else if (metric == 3) s.bp ?: "–" else pick(s).toString()
     if (week) {
-        val avgs = remember(history, n, metric) { (n - 1 downTo 0).map { d -> WatchState.dayPoints(history, pick, d).map { it.second } } }
-        val all = avgs.flatten()
-        Summary(listOf("Average" to (if (all.isEmpty()) "–" else all.average().toInt().toString()),
-            "Lowest" to (all.minOrNull()?.toString() ?: "–"), "Highest" to (all.maxOrNull()?.toString() ?: "–")), color)
-        BarChart(avgs.map { if (it.isEmpty()) 0f else it.average().toFloat() }, color, labels = weekLabels, highlight = n - 1)
+        val days = remember(history, n, metric) {
+            (n - 1 downTo 0).map { d ->
+                val a = WatchState.startOfDay(d); val b = WatchState.startOfDay(d - 1)
+                history.filter { it.timeMillis in a until b && pick(it) != null }
+            }
+        }
+        val all = days.flatten()
+        Summary(listOf("Average" to avg(all), "Lowest" to text(all.minByOrNull { pick(it)!! }), "Highest" to text(all.maxByOrNull { pick(it)!! })), color)
+        BarChart(days.map { d -> if (d.isEmpty()) 0f else d.mapNotNull(pick).average().toFloat() }, color, labels = weekLabels, highlight = n - 1,
+            valueText = { i ->
+                val d = days[i]
+                if (d.isEmpty()) "${dayName(i)}: no readings"
+                else "${dayName(i)}: average ${avg(d)} $unit · ${text(d.minByOrNull { pick(it)!! })} to ${text(d.maxByOrNull { pick(it)!! })}"
+            })
     } else {
-        val pts = remember(history, daysAgo, metric) { WatchState.dayPoints(history, pick, daysAgo) }
-        val vals = pts.map { it.second }
-        Summary(listOf("Average" to (if (vals.isEmpty()) "–" else vals.average().toInt().toString()),
-            "Lowest" to (vals.minOrNull()?.toString() ?: "–"), "Highest" to (vals.maxOrNull()?.toString() ?: "–")), color)
-        if (pts.isEmpty()) Hint("No readings for this day. Turn on Hourly health check (Device → Display & health) so the watch measures by itself.")
-        else LineChart(pts, color)
-        if (metric == 3) Hint("Chart shows the upper (systolic) number.")
+        val day = remember(history, daysAgo, metric) {
+            val a = WatchState.startOfDay(daysAgo); val b = WatchState.startOfDay(daysAgo - 1)
+            history.filter { it.timeMillis in a until b && pick(it) != null }.sortedBy { it.timeMillis }
+        }
+        val usual = remember(history, metric) { WatchState.usualRange(history, pick) }
+        Summary(listOf("Average" to avg(day), "Lowest" to text(day.minByOrNull { pick(it)!! }), "Highest" to text(day.maxByOrNull { pick(it)!! })), color)
+        if (day.isEmpty()) Hint("No readings for this day. Turn on Hourly health check (Device → Display & health) so the watch measures by itself.")
+        else {
+            val start = WatchState.startOfDay(daysAgo)
+            val pts = remember(day) { day.map { ((it.timeMillis - start) / 3600_000f) to pick(it)!! } }
+            val tf = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
+            LineChart(pts, color, second = if (metric == 3) day.map(lowPick) else null, band = usual,
+                valueText = { i -> "${tf.format(Date(day[i].timeMillis))} · ${text(day[i])} $unit" })
+        }
+        if (metric == 3) Hint("Top line: upper number (systolic). Bottom line: lower number (diastolic).")
+        if (usual != null) Hint("Shaded: your usual range in the last 30 days, ${usual.first}–${usual.last} $unit${if (metric == 3) " (upper number)" else ""}. It is not a medical range.")
     }
 }
 

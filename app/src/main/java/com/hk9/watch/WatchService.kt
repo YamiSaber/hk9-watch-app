@@ -29,6 +29,11 @@ import android.os.Looper
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import java.util.ArrayDeque
 import java.util.Calendar
 import java.util.UUID
@@ -63,6 +68,7 @@ class WatchService : Service() {
     }
 
     private val main = Handler(Looper.getMainLooper())
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private lateinit var prefs: Prefs
     private lateinit var findPhone: FindPhone
     private var gatt: BluetoothGatt? = null
@@ -79,7 +85,10 @@ class WatchService : Service() {
         WatchState.attach(this)
         WatchState.hideSuspicious = prefs.hideSuspicious
         findPhone = FindPhone(this)
+        loadCharges()
         createChannel()
+        TableTest.resume(this)
+        HomeWidget.follow(this, scope)
         ContextCompat.registerReceiver(
             this, btStateReceiver, IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED),
             ContextCompat.RECEIVER_NOT_EXPORTED
@@ -131,6 +140,7 @@ class WatchService : Service() {
     override fun onDestroy() {
         try { unregisterReceiver(btStateReceiver) } catch (_: Exception) {}
         wantConnected = false
+        scope.cancel()
         closeGatt()
         findPhone.stop()
         instance = null
@@ -429,14 +439,16 @@ class WatchService : Service() {
         writeChar = svc?.getCharacteristic(Protocol.CHAR_WRITE)
         val found = writeChar != null
         WatchState.set { it.copy(services = lines, protocolFound = found) }
-        // Which watch family this is decides how faces/backgrounds are uploaded later (see RESEARCH.md).
+        // Which watch family this is decides how faces/backgrounds could be uploaded later. Read-only check.
         val all = g.services.joinToString(" ") { s -> s.uuid.toString() + " " + s.characteristics.joinToString(" ") { it.uuid.toString() } }.lowercase()
-        WatchState.log("Watch family: " + when {
+        val family = when {
             "6473-5f696c666973" in all -> "SiFli (file push service found)"
             "0000ff12" in all || "0000fe59" in all -> "Bluetrum (OTA service found)"
             "6e400011" in all -> "WearFit Pro with file channel (6e400011)"
             else -> "unknown"
-        })
+        }
+        WatchState.log("Watch family: $family")
+        WatchState.set { it.copy(family = family) }
 
         if (!found) {
             WatchState.log("Wearfit service NOT found. See Tools → Services and send that list for support.")
@@ -707,7 +719,9 @@ class WatchService : Service() {
         }
         pending = null
 
-        when (val r = Protocol.parse(data)) {
+        val report = Protocol.parse(data)
+        if (report != null) TableTest.onReport(report, data)
+        when (val r = report) {
             is Protocol.Report.Heartbeat -> sendRaw(Protocol.HEARTBEAT_REPLY)
             is Protocol.Report.Screen -> {
                 WatchState.log("Watch screen: ${r.width} x ${r.height}")
@@ -735,10 +749,12 @@ class WatchService : Service() {
                 }
             is Protocol.Report.HealthSample -> {
                 val t = r.time.timeInMillis
+                // This frame is stamped with the hour only, so it counts as "on charger" only if the whole hour was.
+                val charger = onChargerHour(t)
                 // Save every value in this frame, oxygen and pressure included (they used to be shown only).
                 val bp = if (r.sys != null && r.dia != null) "${r.sys}/${r.dia}" else null
-                WatchState.addSample(Sample(t, r.steps.takeIf { it > 0 }, r.bpm, r.spo2, bp, charger = onCharger(t)))
-                if (!onCharger(t)) WatchState.set { st ->
+                WatchState.addSample(Sample(t, r.steps.takeIf { it > 0 }, r.bpm, r.spo2, bp, charger = charger))
+                if (!charger) WatchState.set { st ->
                     st.copy(
                         spo2 = r.spo2 ?: st.spo2,
                         bloodPressure = if (r.sys != null && r.dia != null) "${r.sys}/${r.dia}" else st.bloodPressure
@@ -758,7 +774,7 @@ class WatchService : Service() {
                 main.removeCallbacks(chargePoll)
                 main.postDelayed(chargePoll, if (r.charging && !r.full) 60_000L else 10 * 60_000L)
                 WatchState.logBattery(prefs, r.percent, r.charging)
-                chargingSince = if (r.charging) (if (chargingSince == 0L) System.currentTimeMillis() else chargingSince) else 0L
+                noteCharging(r.charging)
                 updateNotif(if (r.charging) (if (r.full) "Connected · fully charged" else "Connected · charging") else "Connected")
             }
             is Protocol.Report.HeartRate -> {
@@ -886,7 +902,7 @@ class WatchService : Service() {
         }
     }
 
-    private fun alert(id: Int, title: String, text: String) {
+    fun alert(id: Int, title: String, text: String) {
         val nm = getSystemService(NotificationManager::class.java)
         try {
             nm.createNotificationChannel(NotificationChannel(ALERTS, "Watch alerts", NotificationManager.IMPORTANCE_DEFAULT).apply {
@@ -904,12 +920,40 @@ class WatchService : Service() {
     /** Ask the watch for its battery now (used when the app is opened). */
     fun refreshBattery() { if (WatchState.ui.value.conn == Conn.CONNECTED) send(Protocol.batteryRequest()) }
 
+    private val shareHealth = Runnable { scope.launch { HealthShare.push(this@WatchService) } }
+
     /**
-     * When the watch went on the charger (0 = not charging). Readings taken on the charger aren't real,
-     * so they are saved with a "charger" mark (never dropped) and left out of the charts.
+     * Times the watch was on the charger. Readings from then aren't real, so they are saved with a
+     * "charger" mark (never dropped) and left out of the charts. The times are remembered, because the
+     * watch often sends those readings only after it was unplugged.
      */
-    private var chargingSince = 0L
-    private fun onCharger(t: Long) = chargingSince > 0 && t >= chargingSince - 5 * 60_000L
+    private val charges = ArrayList<LongArray>()
+    private var charging = false
+    private var lastUnplugged = 0L
+
+    private fun loadCharges() {
+        charges.clear()
+        WatchState.parseWindows(prefs.chargeTimes).forEach { charges.add(longArrayOf(it.first, it.last)) }
+    }
+
+    private fun noteCharging(on: Boolean) {
+        val now = System.currentTimeMillis()
+        if (!on) { charging = false; lastUnplugged = now; return }
+        val last = charges.lastOrNull()
+        // Same charge as before, unless it was unplugged in between or we lost sight of it for a while.
+        if (last == null || last[1] < lastUnplugged || now - last[1] > 15 * 60_000L) charges.add(longArrayOf(now, now))
+        else last[1] = now
+        charging = true
+        charges.removeAll { now - it[1] > 60 * 24 * 3600_000L }
+        prefs.chargeTimes = charges.joinToString(";") { "${it[0]}-${it[1]}" }
+    }
+
+    /** True when the whole time from [from] to [to] was on the charger (battery is checked every 1–10 min). */
+    private fun onCharger(from: Long, to: Long = from) = charges.any { c ->
+        val end = if (charging && c === charges.last()) c[1] + 11 * 60_000L else c[1]
+        from >= c[0] - 5 * 60_000L && to <= end
+    }
+    private fun onChargerHour(t: Long) = onCharger(t, maxOf(t, minOf(System.currentTimeMillis(), t + 3600_000L - 1)))
 
     /**
      * Saves a live oxygen or pressure value that arrived outside a measurement started in the app
@@ -1030,8 +1074,11 @@ class WatchService : Service() {
         send(Protocol.batteryRequest())
         WatchState.set { it.copy(lastSync = System.currentTimeMillis()) }
         fun cal(ms: Long): Calendar? = if (ms <= 0) null else Calendar.getInstance().apply { timeInMillis = ms }
-        send(Protocol.requestFitness(cal(prefs.lastStepSample), cal(prefs.lastHrSample)), "Fetch steps & heart rate")
+        // One hour back for steps & hourly health: that hour may have newer values than the last time we asked.
+        send(Protocol.requestFitness(cal((prefs.lastStepSample - 3600_000L).coerceAtLeast(0L)), cal(prefs.lastHrSample)), "Fetch steps & heart rate")
         send(Protocol.requestSleep(cal(prefs.lastSleepSample)), "Fetch sleep")
+        // Share with Health Connect once the answers are in (does nothing unless the user turned it on).
+        main.removeCallbacks(shareHealth); main.postDelayed(shareHealth, 15_000)
     }
 
     /** Download the forecast (background thread) and send it to the watch. */

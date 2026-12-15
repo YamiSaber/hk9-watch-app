@@ -4,6 +4,8 @@ import android.app.TimePickerDialog
 import android.os.Build
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -37,6 +39,7 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,6 +53,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -305,14 +309,18 @@ fun Rings(values: List<Float>, colors: List<Color>, modifier: Modifier = Modifie
     }
 }
 
-/** Simple bar chart. Highlights the bar at [highlight]. */
+/** Simple bar chart. Highlights the bar at [highlight]. With [valueText], tap or slide to read a bar. */
 @Composable
 fun BarChart(values: List<Float>, color: Color, modifier: Modifier = Modifier, labels: List<String> = emptyList(),
-             highlight: Int = -1, goal: Float? = null) {
+             highlight: Int = -1, goal: Float? = null, valueText: ((Int) -> String)? = null) {
     val faint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.07f)
     val labelColor = MaterialTheme.colorScheme.onSurfaceVariant
+    var picked by remember(values) { mutableIntStateOf(-1) }
     Column(modifier) {
-        Canvas(Modifier.fillMaxWidth().height(110.dp)) {
+        if (valueText != null) ChartReadout(values.indices.contains(picked), if (values.indices.contains(picked)) valueText(picked) else "", color)
+        Canvas(Modifier.fillMaxWidth().height(110.dp).chartTouch(valueText != null, values) { f ->
+            if (values.isNotEmpty()) picked = (f * values.size).toInt().coerceIn(0, values.lastIndex)
+        }) {
             val max = maxOf(values.maxOrNull() ?: 0f, goal ?: 0f, 1f)
             val n = values.size.coerceAtLeast(1)
             val slot = size.width / n
@@ -323,7 +331,7 @@ fun BarChart(values: List<Float>, color: Color, modifier: Modifier = Modifier, l
                 drawRoundRect(faint, Offset(x, 0f), Size(barW, size.height), r)
                 val h = size.height * (v / max)
                 if (v > 0f) drawRoundRect(
-                    if (highlight == -1 || i == highlight) color else color.copy(alpha = 0.55f),
+                    if (i == picked || (picked == -1 && (highlight == -1 || i == highlight))) color else color.copy(alpha = 0.55f),
                     Offset(x, size.height - h), Size(barW, h.coerceAtLeast(barW)), r
                 )
             }
@@ -342,28 +350,61 @@ fun BarChart(values: List<Float>, color: Color, modifier: Modifier = Modifier, l
     }
 }
 
-/** Dots joined by a line, x in 0..xMax (hours of a day). */
+/** The line above a chart: the value you tapped, or how to see one. */
+@Composable
+private fun ChartReadout(on: Boolean, text: String, color: Color) =
+    Text(if (on) text else "Tap the chart to see a value", fontSize = 13.sp,
+        fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+        color = if (on) color else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(bottom = 6.dp))
+
+/** Tap or slide sideways on a chart; [onX] gets the place as 0..1 from left to right. */
+private fun Modifier.chartTouch(on: Boolean, key: Any?, onX: (Float) -> Unit): Modifier = if (!on) this else this
+    .pointerInput(key) { detectTapGestures { onX((it.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)) } }
+    .pointerInput(key) { detectHorizontalDragGestures { change, _ -> onX((change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)) } }
+
+/**
+ * Dots joined by a line, x in 0..xMax (hours of a day). [second] = a second value for each point
+ * (lower blood pressure). [band] = shaded usual range. With [valueText], tap or slide to read a point.
+ */
 @Composable
 fun LineChart(points: List<Pair<Float, Int>>, color: Color, modifier: Modifier = Modifier, xMax: Float = 24f,
-              xLabels: List<String> = listOf("00", "06", "12", "18", "24")) {
+              xLabels: List<String> = listOf("00", "06", "12", "18", "24"), second: List<Int?>? = null,
+              band: IntRange? = null, valueText: ((Int) -> String)? = null) {
     val grid = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.07f)
     val labelColor = MaterialTheme.colorScheme.onSurfaceVariant
+    var picked by remember(points) { mutableIntStateOf(-1) }
     Column(modifier) {
-        Canvas(Modifier.fillMaxWidth().height(120.dp)) {
+        if (valueText != null) ChartReadout(points.indices.contains(picked), if (points.indices.contains(picked)) valueText(picked) else "", color)
+        Canvas(Modifier.fillMaxWidth().height(if (second != null) 150.dp else 120.dp).chartTouch(valueText != null, points) { f ->
+            picked = points.indices.minByOrNull { kotlin.math.abs(points[it].first - f * xMax) } ?: -1
+        }) {
             for (k in 0..4) {
                 val y = size.height * k / 4
                 drawLine(grid, Offset(0f, y), Offset(size.width, y), 2f)
             }
             if (points.isEmpty()) return@Canvas
-            val lo = points.minOf { it.second } - 5
-            val hi = points.maxOf { it.second } + 5
+            val all = points.map { it.second } + second.orEmpty().filterNotNull() + (band?.let { listOf(it.first, it.last) } ?: emptyList())
+            val lo = all.min() - 5
+            val hi = all.max() + 5
             val span = (hi - lo).coerceAtLeast(1).toFloat()
             fun pos(p: Pair<Float, Int>) = Offset(size.width * (p.first / xMax).coerceIn(0f, 1f),
                 size.height * (1 - (p.second - lo) / span))
+            if (band != null) {
+                val top = pos(0f to band.last).y
+                drawRect(color.copy(alpha = 0.12f), Offset(0f, top), Size(size.width, (pos(0f to band.first).y - top).coerceAtLeast(3f)))
+            }
+            if (points.indices.contains(picked)) pos(points[picked]).x.let { x ->
+                drawLine(labelColor.copy(alpha = 0.6f), Offset(x, 0f), Offset(x, size.height), 1.dp.toPx())
+            }
+            if (second != null) {
+                val low = points.mapIndexedNotNull { i, p -> second.getOrNull(i)?.let { pos(p.first to it) } }
+                for (i in 1 until low.size) drawLine(color.copy(alpha = 0.4f), low[i - 1], low[i], 2.dp.toPx(), cap = StrokeCap.Round)
+                low.forEach { drawCircle(color.copy(alpha = 0.6f), 3.dp.toPx(), it) }
+            }
             for (i in 1 until points.size) {
                 drawLine(color.copy(alpha = 0.75f), pos(points[i - 1]), pos(points[i]), 2.dp.toPx(), cap = StrokeCap.Round)
             }
-            points.forEach { drawCircle(color, 3.5.dp.toPx(), pos(it)) }
+            points.forEachIndexed { i, p -> drawCircle(color, if (i == picked) 6.dp.toPx() else 3.5.dp.toPx(), pos(p)) }
         }
         Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
             xLabels.forEach { Text(it, fontSize = 10.sp, color = labelColor) }

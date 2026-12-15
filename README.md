@@ -1,4 +1,4 @@
-# HK9 Watch – custom app for the HK9 Ultra 2 (v2.3)
+# HK9 Watch – custom app for the HK9 Ultra 2 (v2.4)
 
 An Android app that replaces WearFit Pro for the everyday features: no account, no ads, no cloud.
 
@@ -16,6 +16,20 @@ Battery saver refreshes less often; the Bluetooth link stays at normal speed. A 
 When pairing, tap Connect / ✓ on the watch – the app shows a reminder until the watch answers.
 
 The watch's music buttons (play/pause, next, previous) control music on the phone.
+
+## What's new in 2.4
+
+- **Safer "not worn" check.** The 2.3 rule could hide a real, steady sleeping pulse. Now it needs at least 8 identical
+  heart readings over 90 minutes with no steps, never counts recorded sleep or unusual values, and never hides
+  oxygen or blood pressure. Heart readings it leaves out of charts stay in the readings list, marked "Not worn?".
+- **Later readings from the same hour are kept** (before, they were dropped as doubles).
+- **Table test** (Device → Table test): a 30-minute test with the watch on a table, with a short result to send.
+- **Charging times are remembered**, so charger readings stay marked when they sync after unplugging.
+- **Better charts:** tap or slide to read a value, both blood-pressure numbers, and your usual range (after 7 days of readings).
+- **Home-screen widget:** steps, heart rate, sleep and watch battery.
+- **Health Connect** (Settings → Data, off by default): copies readings so other health apps you allow can use them.
+  Write only. Health Connect refuses some extreme values (such as pressure above 200); they always stay in this app.
+- Tools & log shows the **watch type**, needed before own watch faces can be tried.
 
 ## What's new in 2.3
 
@@ -75,8 +89,8 @@ The watch has no Wi-Fi, SIM or GPS; online features come from the phone over Blu
 - Weather: exists on WearFit watches (current, forecast, min/max via 0x88, city, pressure/UV),
   but the byte layouts aren't public. Not added, to avoid sending bad data.
 - ChatGPT assistant, app market, AI watch faces: proprietary WearFit Pro server traffic.
-- Custom watch-face upload: only proven on the HK11 PRO-A; the app reads your screen size first.
-- Contacts sync, sport modes, sleep details, brightness/vibration: commands not public.
+- Custom watch-face upload: only proven on the HK11 PRO-A; the app only reads your screen size and watch type.
+- Contacts sync, sport modes, sleep details, brightness/vibration: no public commands found.
 Unknown messages from the watch are marked ★ UNKNOWN in the log so they can be added later.
 
 ## Protocol sources (no code copied)

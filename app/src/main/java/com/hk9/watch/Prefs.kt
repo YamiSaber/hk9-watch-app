@@ -62,6 +62,27 @@ class Prefs(context: Context) {
     // Find phone
     var findPhoneSeconds by int("find_secs", 30)
 
+    // Times the watch was on the charger, "start-end;..." (readings from then stay marked after unplugging)
+    var chargeTimes: String
+        get() = p.getString("charge_times", "") ?: ""
+        set(v) = p.edit().putString("charge_times", v).apply()
+
+    // Table test (Device → Table test)
+    var tableStart by long("table_start", 0L)          // 0 = not running
+    var tableNotes: String
+        get() = p.getString("table_notes", "") ?: ""
+        set(v) = p.edit().putString("table_notes", v).apply()
+    var tableResult: String
+        get() = p.getString("table_result", "") ?: ""
+        set(v) = p.edit().putString("table_result", v).apply()
+    var tableWindows: String
+        get() = p.getString("table_windows", "") ?: ""
+        set(v) = p.edit().putString("table_windows", v).apply()
+
+    // Health Connect (off until the user turns it on and allows it)
+    var healthConnect by bool("health_connect", false)
+    var healthConnectLast by long("health_connect_last", 0L)
+
     // Look & feel: 0 follow phone, 1 dark sporty, 2 clean light, 3 AMOLED black
     var themeMode by int("theme", 1)
     var accent by int("accent", 0)

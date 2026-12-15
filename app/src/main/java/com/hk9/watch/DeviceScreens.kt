@@ -72,6 +72,7 @@ fun DeviceScreen(prefs: Prefs, page: String?, setPage: (String?) -> Unit, openFa
         "camera" -> CameraPage(back)
         "advanced" -> AdvancedPage(prefs, back)
         "battery" -> BatteryPage(prefs, back)
+        "tabletest" -> TableTestPage(back)
         else -> DeviceHub(prefs, setPage, openFaces)
     }
 }
@@ -170,6 +171,7 @@ private fun DeviceHub(prefs: Prefs, open: (String) -> Unit, openFaces: () -> Uni
         }
         Section("You") {
             NavRow(Icons.Filled.Person, Accent, "Profile & goals", "${prefs.stepGoal} steps a day") { open("profile") }
+            NavRow(Icons.Filled.Watch, Good, "Table test", "Teach the app when the watch isn't worn") { open("tabletest") }
             NavRow(Icons.Filled.Build, MaterialTheme.colorScheme.onSurfaceVariant, "Tools & log", "Reboot, reset, pairing, raw commands") { open("advanced") }
         }
         TextButton(onClick = { svc()?.forget() }, modifier = Modifier.padding(horizontal = 16.dp)) {
@@ -943,6 +945,7 @@ private fun AdvancedPage(prefs: Prefs, onBack: () -> Unit) {
             Section("What your watch supports") {
                 Text(st.features ?: "", fontSize = 13.sp)
                 if (st.screen != null) Text("Screen: ${st.screen}", fontSize = 13.sp)
+                if (st.family != null) Text("Watch type: ${st.family}", fontSize = 13.sp)
             }
         }
         item {

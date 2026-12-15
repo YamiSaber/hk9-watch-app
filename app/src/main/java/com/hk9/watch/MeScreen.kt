@@ -1,5 +1,6 @@
 package com.hk9.watch
 
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -18,7 +19,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.health.connect.client.PermissionController
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.launch
 
 /** App settings: look, battery, units, data, permissions, about. */
 @Composable
@@ -37,6 +40,15 @@ fun MeScreen(prefs: Prefs) {
     var sleepStyle by remember { mutableIntStateOf(prefs.sleepCardStyle) }
     val upd by Updater.state.collectAsStateWithLifecycle()
     val ctx = LocalContext.current
+    val canShare = remember { HealthShare.available(ctx) }
+    var share by remember { mutableStateOf(prefs.healthConnect) }
+    val shareStatus by HealthShare.status.collectAsStateWithLifecycle()
+    val scope = rememberCoroutineScope()
+    val askHealth = rememberLauncherForActivityResult(PermissionController.createRequestPermissionResultContract()) { granted ->
+        share = granted.isNotEmpty(); prefs.healthConnect = share
+        if (share) scope.launch { HealthShare.push(ctx.applicationContext) }
+        else HealthShare.status.value = null
+    }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         ScreenTitle("Settings", sub = "App")
@@ -127,12 +139,18 @@ fun MeScreen(prefs: Prefs) {
 
         Section("Data") {
             SwitchRow("Hide charger, not-worn & sensor-error readings", hideOdd,
-                sub = "Leaves out readings taken on the charger or while the watch lies on a table (the same heart value again and again with no steps), and sensor errors like 0 bpm. Unusual values are always shown because they may be real. Nothing is deleted.") {
+                sub = "Leaves out readings from the charger and the table test, sensor errors like 0 bpm, and heart readings that stay exactly the same for 90 minutes or more with no steps. Never during recorded sleep, and never unusual values. Nothing is deleted.") {
                 hideOdd = it; prefs.hideSuspicious = it; WatchState.hideSuspicious = it
                 WatchState.set { st -> st.copy(history = st.history.toList()) } // refresh charts
             }
             Text("${st.history.size} readings saved on this phone (kept for 60 days)", fontSize = 14.sp)
             Hint("Your health data stays on this phone. Export it from the Health tab.")
+            SwitchRow("Share with Health Connect", share, enabled = share || canShare,
+                sub = if (canShare) "Copies steps, heart rate, oxygen, pressure and sleep to Android's Health Connect, so other health apps you allow can use them."
+                    else "Health Connect isn't available on this phone.") { on ->
+                if (on) askHealth.launch(HealthShare.PERMISSIONS) else { share = false; prefs.healthConnect = false; HealthShare.status.value = null }
+            }
+            if (share) shareStatus?.let { Hint(it) }
             OutlinedButton(onClick = { confirmClear = true }, enabled = st.history.isNotEmpty()) {
                 Text("Delete saved history", color = Bad)
             }

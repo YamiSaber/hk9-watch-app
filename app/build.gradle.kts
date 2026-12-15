@@ -6,7 +6,7 @@ plugins {
 
 android {
     namespace = "com.hk9.watch"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.hk9.watch"
@@ -14,7 +14,7 @@ android {
         targetSdk = 35
         // Cloud builds number themselves (100 + build number) so every build is a newer version.
         val run = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()
-        val base = (project.findProperty("appVersion") as String?) ?: "2.3"
+        val base = (project.findProperty("appVersion") as String?) ?: "2.4"
         versionCode = if (run != null) 100 + run else 8
         versionName = if (run != null) "$base.$run" else base
     }
@@ -60,4 +60,5 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    implementation("androidx.health.connect:connect-client:1.1.0")
 }

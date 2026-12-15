@@ -46,10 +46,11 @@ object Feedback {
         "Phone: ${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE}",
         "Watch: ${st.deviceName ?: "?"} · firmware ${st.firmware ?: "?"} · ${st.conn}",
         "Features: ${st.features ?: "?"}",
+        "Watch type: ${st.family ?: "?"} · screen ${st.screen ?: "?"}",
     ).joinToString("\n")
 
-    /** kind: "log" (what just happened), "problem" or "idea". */
-    fun open(ctx: Context, kind: String, note: String = "") {
+    /** kind: "log" (what just happened), "problem" or "idea". [result] = a table-test result, sent instead of a long log. */
+    fun open(ctx: Context, kind: String, note: String = "", result: String = "") {
         val st = WatchState.ui.value
         val title = when (kind) {
             "log" -> "Log: " + note.ifBlank { "what just happened" }
@@ -63,9 +64,10 @@ object Feedback {
                 "problem" -> append("**What went wrong?**\n\n${note}\n\n")
                 else -> append("**What were you doing?** ${note}\n\n")
             }
+            if (result.isNotBlank()) append("```\n${result.take(3000)}\n```\n\n")
             append("_This page is public. Message texts, caller names, phone numbers, e-mails, Bluetooth addresses and your city were removed from the log._\n\n")
             append("<details><summary>Device</summary>\n\n```\n${deviceInfo(ctx, st)}\n```\n</details>\n\n")
-            if (kind != "idea") append("<details><summary>Log (newest first)</summary>\n\n```\n${log.take(5500)}\n```\n</details>\n")
+            if (kind != "idea") append("<details><summary>Log (newest first)</summary>\n\n```\n${log.take(if (result.isBlank()) 5500 else 1200)}\n```\n</details>\n")
         }
         val uri = Uri.parse(NEW_ISSUE).buildUpon()
             .appendQueryParameter("title", title)
