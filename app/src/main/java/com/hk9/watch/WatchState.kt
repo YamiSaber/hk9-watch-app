@@ -3,15 +3,15 @@ package com.hk9.watch
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.util.JsonReader
+import android.util.JsonWriter
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
-import org.json.JSONArray
-import org.json.JSONObject
-import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.Executors
 
 enum class Conn { DISCONNECTED, SCANNING, CONNECTING, CONNECTED }
 
@@ -52,10 +52,16 @@ data class UiState(
     val spo2: Int? = null,
     val bloodPressure: String? = null,
     val cameraTriggers: Int = 0,
+    val cameraFlips: Int = 0,
     val features: String? = null,
     val screen: String? = null,
     /** Watch chip family, worked out from its Bluetooth services (decides if own faces are possible later). */
     val family: String? = null,
+    /** What this watch can be sent: "face" (one .bin), "pack" (.zip) or null when neither channel exists. */
+    val fileKind: String? = null,
+    /** File transfer to the watch: 0..1 while sending, null otherwise. */
+    val sendProgress: Float? = null,
+    val sendNote: String? = null,
     val lastHealthTime: Long = 0L,
     val spo2Supported: Boolean? = null,
     val weatherSupported: Boolean? = null,
@@ -66,6 +72,9 @@ data class UiState(
     val measuringSpo2: Boolean = false,
     val spo2SecondsLeft: Int = 0,
     val spo2Note: String? = null,
+    val measuringBp: Boolean = false,
+    val bpSecondsLeft: Int = 0,
+    val bpNote: String? = null,
     val findingPhone: Boolean = false,
     val protocolFound: Boolean? = null,       // null = not checked yet
     val awaitingWatchConfirm: Boolean = false,
@@ -86,10 +95,11 @@ object WatchState {
     val ui = MutableStateFlow(UiState())
     private val fmt = SimpleDateFormat("HH:mm:ss", Locale.US)
     private val main = Handler(Looper.getMainLooper())
-    private var file: File? = null
-    private const val KEEP_DAYS = 60
-    /** About 60 days of readings every few minutes (steps, heart, oxygen, pressure). */
-    private const val MAX_SAMPLES = 60_000
+    private var file: SafeFile? = null
+    /** One background thread for saving, so two saves never write the same file at once. */
+    private val disk = Executors.newSingleThreadExecutor()
+    /** Before this the watch's clock wasn't set yet; such readings are kept but don't count as the start of the history. */
+    private const val FIRST_REAL_TIME = 1_640_995_200_000L   // 1 Jan 2022
 
     fun set(block: (UiState) -> UiState) = ui.update(block)
 
@@ -114,32 +124,17 @@ object WatchState {
     fun attach(ctx: Context) {
         if (file != null) return
         tableWindows = parseWindows(Prefs(ctx).tableWindows)
-        val f = File(ctx.applicationContext.filesDir, "history.json")
+        val f = SafeFile(ctx.applicationContext.filesDir, "history.json")
         file = f
         loadSleep(ctx)
-        if (!f.exists()) return
-        try {
-            val arr = JSONArray(f.readText())
-            val list = ArrayList<Sample>(arr.length())
-            for (i in 0 until arr.length()) {
-                val o = arr.getJSONObject(i)
-                list.add(Sample(
-                    o.getLong("t"),
-                    if (o.has("s")) o.getInt("s") else null,
-                    if (o.has("h")) o.getInt("h") else null,
-                    if (o.has("o")) o.getInt("o") else null,
-                    if (o.has("b")) o.getString("b") else null,
-                    o.optInt("c", 0) == 1,
-                ))
-            }
-            ui.update { it.copy(history = mergeAll(it.history + list)) }
-        } catch (e: Exception) {
-            android.util.Log.w("HK9", "History load failed: ${e.message}")
-        }
+        val list = ArrayList<Sample>()
+        f.read { text -> JsonReader(text).let { HealthJson.readSamples(it, list); HealthJson.end(it) } }
+            ?.let { log("Saved history: $it. ${list.size} readings recovered.") }
+        if (list.isNotEmpty()) ui.update { it.copy(history = mergeAll(it.history + list)) }
     }
 
     // ---------- sleep ----------
-    private var sleepFile: File? = null
+    private var sleepFile: SafeFile? = null
     private val pendingSleep = ArrayList<SleepSeg>()
     private val sleepFlush = Runnable {
         val batch = synchronized(pendingSleep) { pendingSleep.toList().also { pendingSleep.clear() } }
@@ -152,44 +147,33 @@ object WatchState {
         main.removeCallbacks(sleepFlush); main.postDelayed(sleepFlush, 300)
     }
 
-    private fun mergeSleep(all: List<SleepSeg>): List<SleepSeg> {
-        val cutoff = System.currentTimeMillis() - KEEP_DAYS * 24L * 3600_000L
+    /** Every sleep stage once, oldest first. Nothing is dropped for its age. */
+    internal fun mergeSleep(all: List<SleepSeg>): List<SleepSeg> {
         val seen = HashSet<Long>()
-        return all.sortedBy { it.start }.filter { it.start >= cutoff && seen.add(it.start * 8 + it.type) }
+        return all.sortedBy { it.start }.filter { seen.add(it.start * 8 + it.type) }
     }
 
     private fun loadSleep(ctx: Context) {
-        val f = File(ctx.applicationContext.filesDir, "sleep.json")
+        val f = SafeFile(ctx.applicationContext.filesDir, "sleep.json")
         sleepFile = f
-        if (!f.exists()) return
-        try {
-            val arr = JSONArray(f.readText())
-            val list = ArrayList<SleepSeg>(arr.length())
-            for (i in 0 until arr.length()) {
-                val o = arr.getJSONObject(i)
-                list.add(SleepSeg(o.getLong("t"), o.getInt("k"), o.getInt("m")))
-            }
-            ui.update { it.copy(sleep = mergeSleep(it.sleep + list)) }
-        } catch (e: Exception) {
-            android.util.Log.w("HK9", "Sleep load failed: ${e.message}")
-        }
+        val list = ArrayList<SleepSeg>()
+        f.read { text -> JsonReader(text).let { HealthJson.readSleep(it, list); HealthJson.end(it) } }
+            ?.let { log("Saved sleep: $it. ${list.size} sleep stages recovered.") }
+        if (list.isNotEmpty()) ui.update { it.copy(sleep = mergeSleep(it.sleep + list)) }
     }
 
     private val sleepSaver = Runnable {
         val f = sleepFile ?: return@Runnable
         val list = ui.value.sleep
-        Thread {
-            try {
-                val arr = JSONArray()
-                for (s in list) arr.put(JSONObject().put("t", s.start).put("k", s.type).put("m", s.minutes))
-                val tmp = File(f.parentFile, "sleep.tmp")
-                tmp.writeText(arr.toString())
-                tmp.renameTo(f)
-            } catch (e: Exception) {
-                android.util.Log.w("HK9", "Sleep save failed: ${e.message}")
-            }
-        }.start()
+        disk.execute {
+            try { f.write { out -> JsonWriter(out).let { HealthJson.writeSleep(it, list); it.flush() } } }
+            catch (e: Exception) { log("Saving sleep failed: ${e.message}") }
+        }
     }
+
+    /** The night that ended today: the longest one, so a short nap after it doesn't replace it. */
+    fun lastNight(segs: List<SleepSeg>): Night? =
+        nights(segs.filter { it.end >= startOfDay(1) }).filter { it.end >= startOfDay(0) && it.end <= System.currentTimeMillis() }.maxByOrNull { it.asleep }
 
     /** Group sleep stages into nights, newest first. Gaps inside a night count as awake. */
     fun nights(segs: List<SleepSeg>): List<Night> {
@@ -223,7 +207,7 @@ object WatchState {
     private val pendingSamples = ArrayList<Sample>()
     private val sampleFlush = Runnable {
         val batch = synchronized(pendingSamples) { pendingSamples.toList().also { pendingSamples.clear() } }
-        if (batch.isNotEmpty()) { ui.update { st -> st.copy(history = mergeAll(batch.reversed() + st.history)) }; scheduleSave() }
+        if (batch.isNotEmpty()) { ui.update { st -> st.copy(history = addTo(st.history, batch.reversed())) }; scheduleSave() }
     }
 
     fun addSample(s: Sample) {
@@ -233,23 +217,61 @@ object WatchState {
 
     fun clearHistory() {
         ui.update { it.copy(history = emptyList()) }
-        scheduleSave()
+        main.removeCallbacks(saver)
+        saveHistory(deleteCopies = true)
+    }
+
+    /**
+     * Puts readings from a backup next to what is already saved. Nothing saved is removed or changed,
+     * and readings that are in both are kept once. Returns how many readings and sleep stages were new.
+     */
+    fun restore(samples: List<Sample>, sleep: List<SleepSeg>): Pair<Int, Int> {
+        var added = 0 to 0
+        ui.update { st ->
+            val h = mergeAll(st.history + samples); val z = mergeSleep(st.sleep + sleep)
+            added = (h.size - st.history.size) to (z.size - st.sleep.size)
+            st.copy(history = h, sleep = z)
+        }
+        main.post { saver.run(); sleepSaver.run() }
+        return added
+    }
+
+    /** True when this reading is already saved at time [t]. */
+    fun hasReading(t: Long, same: (Sample) -> Boolean) = between(ui.value.history, t, t + 1).any(same)
+    fun hasSleep(t: Long, type: Int, minutes: Int) = ui.value.sleep.any { it.start == t && it.type == type && it.minutes == minutes }
+
+    /** Part of a newest-first list with times in [from] until [until]. Fast, also with years of readings. */
+    internal fun between(history: List<Sample>, from: Long, until: Long): List<Sample> {
+        // First place in the list where the time is before t.
+        fun before(t: Long): Int {
+            var lo = 0; var hi = history.size
+            while (lo < hi) { val mid = (lo + hi) ushr 1; if (history[mid].timeMillis >= t) lo = mid + 1 else hi = mid }
+            return lo
+        }
+        return if (until <= from) emptyList() else history.subList(before(until), before(from))
+    }
+
+    /** Time of the oldest saved reading, or null. */
+    fun since(history: List<Sample>): Long? = history.lastOrNull { it.timeMillis >= FIRST_REAL_TIME }?.timeMillis
+
+    /** How many days ago the oldest saved reading was taken (at least 59, so the last two months can always be browsed). */
+    fun oldestDay(history: List<Sample>): Int {
+        val first = since(history) ?: return 59
+        return maxOf(59, Math.ceil((startOfDay(0) - first) / 86_400_000.0).toInt())
     }
 
     /** Two readings are the same only when the time and every health value match. */
     private data class ReadingKey(val t: Long, val bpm: Int?, val spo2: Int?, val bp: String?)
 
     /**
-     * Newest first, 60 days kept. Only exact repeats are dropped: the watch stamps some readings with
+     * Newest first, everything kept however old. Only exact repeats are dropped: the watch stamps some readings with
      * the hour only, so a later, different value with the same time is a new reading and is kept.
      * For repeats the highest step count wins (it grows during the hour) and a charger mark stays.
      */
     internal fun mergeAll(all: List<Sample>): List<Sample> {
-        val cutoff = System.currentTimeMillis() - KEEP_DAYS * 24L * 3600_000L
         val at = HashMap<ReadingKey, Int>(all.size * 2)
-        val out = ArrayList<Sample>(minOf(all.size, MAX_SAMPLES))
+        val out = ArrayList<Sample>(all.size)
         for (s in all.sortedByDescending { it.timeMillis }) {
-            if (s.timeMillis < cutoff) continue
             val key = ReadingKey(s.timeMillis, s.bpm, s.spo2, s.bp)
             val i = at[key]
             if (i != null) {
@@ -258,35 +280,30 @@ object WatchState {
                 if (steps != o.steps || (s.charger && !o.charger)) out[i] = o.copy(steps = steps, charger = o.charger || s.charger)
                 continue
             }
-            if (out.size >= MAX_SAMPLES) break
             at[key] = out.size
             out.add(s)
         }
         return out
     }
 
-    private val saver = Runnable {
-        val f = file ?: return@Runnable
+    /** Same as [mergeAll], but only sorts the part a sync can touch, so it stays quick with years of readings. */
+    internal fun addTo(saved: List<Sample>, batch: List<Sample>): List<Sample> {
+        val oldest = batch.minOfOrNull { it.timeMillis } ?: return saved
+        val recent = between(saved, oldest, Long.MAX_VALUE)
+        return mergeAll(batch + recent) + saved.subList(recent.size, saved.size)
+    }
+
+    private val saver = Runnable { saveHistory() }
+
+    private fun saveHistory(deleteCopies: Boolean = false) {
+        val f = file ?: return
         val list = ui.value.history
-        Thread {
+        disk.execute {
             try {
-                val arr = JSONArray()
-                for (s in list) {
-                    val o = JSONObject().put("t", s.timeMillis)
-                    s.steps?.let { o.put("s", it) }
-                    s.bpm?.let { o.put("h", it) }
-                    s.spo2?.let { o.put("o", it) }
-                    s.bp?.let { o.put("b", it) }
-                    if (s.charger) o.put("c", 1)
-                    arr.put(o)
-                }
-                val tmp = File(f.parentFile, "history.tmp")
-                tmp.writeText(arr.toString())
-                tmp.renameTo(f)
-            } catch (e: Exception) {
-                android.util.Log.w("HK9", "History save failed: ${e.message}")
-            }
-        }.start()
+                f.write { out -> JsonWriter(out).let { HealthJson.writeSamples(it, list); it.flush() } }
+                if (deleteCopies) f.deleteCopies()
+            } catch (e: Exception) { log("Saving history failed: ${e.message}") }
+        }
     }
 
     private fun scheduleSave() {
@@ -356,9 +373,12 @@ object WatchState {
         fun hourOf(t: Long) = Math.floorDiv(t + tz.getOffset(t), 3600_000L)
         val stepHours = HashSet<Long>()
         for (s in history) if ((s.steps ?: 0) > 0) stepHours.add(hourOf(s.timeMillis))
-        val nights = nights(sleep)
-        fun worn(s: Sample) = s.bpm!! !in 45..110 || hourOf(s.timeMillis) in stepHours ||
-            nights.any { s.timeMillis in it.start..it.end }
+        val nights = nights(sleep).sortedBy { it.start }
+        fun asleep(t: Long): Boolean {
+            val i = nights.binarySearch { it.start.compareTo(t) }
+            return i >= 0 || (i < -1 && t <= nights[-i - 2].end)   // the night that started last before t
+        }
+        fun worn(s: Sample) = s.bpm!! !in 45..110 || hourOf(s.timeMillis) in stepHours || asleep(s.timeMillis)
         val out = HashSet<Long>()
         var i = 0
         while (i < hr.size) {
@@ -377,7 +397,8 @@ object WatchState {
     fun notWornNow(history: List<Sample>): Boolean {
         val latest = history.filter { it.bpm != null && !it.charger }.maxByOrNull { it.timeMillis } ?: return false
         if (System.currentTimeMillis() - latest.timeMillis > 2 * 3600_000L) return false
-        return latest.timeMillis in notWornTimes(history)
+        // Three days is plenty to see the newest run of identical readings.
+        return latest.timeMillis in notWornTimes(between(history, latest.timeMillis - 3 * 86_400_000L, Long.MAX_VALUE))
     }
 
     /** The middle 80% of the last 30 days (today not counted), or null until there are 7 days of readings. */
@@ -486,7 +507,7 @@ object WatchState {
     fun hourlySteps(history: List<Sample>, daysAgo: Int = 0): IntArray {
         val start = startOfDay(daysAgo); val end = start + 24 * 3600_000L
         val out = IntArray(24)
-        history.filter { it.steps != null && it.timeMillis in start until end }
+        between(history, start, end).filter { it.steps != null }
             .forEach { val h = ((it.timeMillis - start) / 3600_000L).toInt().coerceIn(0, 23); out[h] = maxOf(out[h], it.steps!!) }
         return out
     }
@@ -516,7 +537,7 @@ object WatchState {
 
     fun dayPoints(history: List<Sample>, pick: (Sample) -> Int?, daysAgo: Int = 0): List<Pair<Float, Int>> {
         val start = startOfDay(daysAgo); val end = start + 24 * 3600_000L
-        return history.filter { it.timeMillis in start until end }
+        return between(history, start, end)
             .mapNotNull { s -> pick(s)?.let { ((s.timeMillis - start) / 3600_000f) to it } }
             .sortedBy { it.first }
     }

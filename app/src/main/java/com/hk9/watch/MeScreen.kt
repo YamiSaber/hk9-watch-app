@@ -143,8 +143,11 @@ fun MeScreen(prefs: Prefs) {
                 hideOdd = it; prefs.hideSuspicious = it; WatchState.hideSuspicious = it
                 WatchState.set { st -> st.copy(history = st.history.toList()) } // refresh charts
             }
-            Text("${st.history.size} readings saved on this phone (kept for 60 days)", fontSize = 14.sp)
-            Hint("Your health data stays on this phone. Export it from the Health tab.")
+            val since = remember(st.history) { WatchState.since(st.history) }
+            Text("%,d readings saved on this phone".format(st.history.size) +
+                (since?.let { " since ${java.text.SimpleDateFormat("d MMM yyyy", java.util.Locale.getDefault()).format(java.util.Date(it))}" } ?: ""), fontSize = 14.sp)
+            Hint("Readings are kept however old they get. Your health data stays on this phone and is left out of Google's phone backup.")
+            BackupControls(prefs, hasData = st.history.isNotEmpty() || st.sleep.isNotEmpty())
             SwitchRow("Share with Health Connect", share, enabled = share || canShare,
                 sub = if (canShare) "Copies steps, heart rate, oxygen, pressure and sleep to Android's Health Connect, so other health apps you allow can use them."
                     else "Health Connect isn't available on this phone.") { on ->
@@ -203,7 +206,7 @@ fun MeScreen(prefs: Prefs) {
     if (confirmClear) AlertDialog(
         onDismissRequest = { confirmClear = false },
         title = { Text("Delete saved history?") },
-        text = { Text("All steps and health readings saved on this phone will be erased. The watch keeps its own recent data.") },
+        text = { Text("All steps and health readings saved on this phone will be erased. Sleep and backup files are kept. Without a backup, older readings can't come back; the watch only keeps its own recent data.") },
         confirmButton = { TextButton(onClick = { WatchState.clearHistory(); confirmClear = false }) { Text("Delete", color = Bad) } },
         dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Cancel") } }
     )

@@ -19,8 +19,12 @@ import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -213,7 +217,8 @@ fun SleepDetail(st: UiState) {
 
     Section("All nights") {
         val tf = SimpleDateFormat("HH:mm", Locale.getDefault())
-        for (n in nights.take(30)) {
+        var shown by remember { mutableIntStateOf(30) }
+        for (n in nights.take(shown)) {
             Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(df.format(Date(n.end)), fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
@@ -223,6 +228,7 @@ fun SleepDetail(st: UiState) {
                 Text(fmtMinutes(n.asleep), fontWeight = FontWeight.SemiBold, color = SleepColor)
             }
         }
+        if (nights.size > shown) TextButton(onClick = { shown += 30 }) { Text("Show older nights") }
     }
     Hint("Sleep stages are the watch's own estimate, not a medical sleep test.",
         modifier = Modifier.padding(horizontal = 22.dp, vertical = 6.dp))

@@ -40,6 +40,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -49,8 +50,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 class MainActivity : ComponentActivity() {
+
+    companion object {
+        /** Intent extra: the Device page a notification opens. */
+        const val PAGE = "page"
+        val wantedPage = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        intent.getStringExtra(PAGE)?.let { wantedPage.value = it }
+    }
 
     private val permLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -62,6 +75,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Not again when the screen is only turned.
+        if (savedInstanceState == null) intent?.getStringExtra(PAGE)?.let { wantedPage.value = it }
         val prefs = Prefs(this)
         WatchState.attach(this)
         WatchState.hideSuspicious = prefs.hideSuspicious
@@ -140,6 +155,8 @@ private fun AppRoot(prefs: Prefs) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var healthMetric by rememberSaveable { mutableIntStateOf(0) }
     var devicePage by rememberSaveable { mutableStateOf<String?>(null) }
+    val wanted by MainActivity.wantedPage.collectAsStateWithLifecycle()
+    LaunchedEffect(wanted) { wanted?.let { devicePage = it; tab = 3; MainActivity.wantedPage.value = null } }
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         bottomBar = {

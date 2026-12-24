@@ -1,4 +1,4 @@
-# HK9 Watch – custom app for the HK9 Ultra 2 (v2.4)
+# HK9 Watch – custom app for the HK9 Ultra 2 (v2.5)
 
 An Android app that replaces WearFit Pro for the everyday features: no account, no ads, no cloud.
 
@@ -6,16 +6,36 @@ An Android app that replaces WearFit Pro for the everyday features: no account, 
 
 | Tab | What it does |
 | --- | --- |
-| Today | Morning report (5–12 h: yesterday's steps, overnight heart rate, weather, watch battery), activity rings (steps, distance, energy), hourly steps, heart / oxygen / pressure / battery tiles, Trends (this week vs the 4 weeks before), streaks & awards, weather, quick actions. **Edit Today** lets you show, hide and reorder every card |
-| Health | Day, week and month charts for activity, heart rate, blood oxygen and blood pressure, day-by-day browsing (60 days saved on the phone), measure now, CSV export |
-| Faces | Built-in face switcher (experimental) and a face studio: your photo, 3 layouts, 5 colours, real 410 × 494 preview |
-| Device | Big live watch preview showing your face design, battery with estimated time left, Alerts / Faces / Alarms / Weather shortcuts, quick toggles, Weather on the watch, Display & health, Camera remote, Notifications, Calls & audio (watch or phone, with a Bluetooth shortcut), Alarms, Reminders & quiet hours, Profile & goals, Tools & log |
-| Settings | 4 themes (Follow phone, Dark sporty, Clean light, AMOLED) and 5 accents, battery saver, sync interval, units, permissions check, delete history, about |
+| Today | Morning report (5–12 h: last night's sleep, yesterday's steps, overnight heart rate, weather, watch battery), activity rings (steps, distance, energy), hourly steps, heart / oxygen / pressure / battery tiles, Trends (this week vs the 4 weeks before), streaks & awards, weather, quick actions. **Edit Today** lets you show, hide and reorder every card |
+| Health | Day, week and month charts for activity, heart rate, blood oxygen and blood pressure, day-by-day browsing (all readings stay saved on the phone), measure now, CSV export |
+| Faces | Built-in face switcher (experimental) and a face studio: your photo, 3 layouts, 5 colours, real 410 × 494 preview. Experimental: send your design, or install a face or app file made for your watch type |
+| Device | Big live watch preview showing your face design, battery with estimated time left, Alerts / Faces / Alarms / Weather shortcuts, quick toggles, Weather on the watch, Display & health, Camera, Contacts, Notifications, Calls & audio (watch or phone, with a Bluetooth shortcut), Alarms, Reminders & quiet hours, Profile & goals, Tools & log |
+| Settings | 4 themes (Follow phone, Dark sporty, Clean light, AMOLED) and 5 accents, battery saver, sync interval, units, permissions check, backup and restore, delete history, about |
 
 Battery saver refreshes less often; the Bluetooth link stays at normal speed. A watchdog reconnects if the watch goes silent.
 When pairing, tap Connect / ✓ on the watch – the app shows a reminder until the watch answers.
 
 The watch's music buttons (play/pause, next, previous) control music on the phone.
+
+## What's new in 2.5
+
+- **Your history is kept.** Readings and sleep older than 60 days are no longer deleted, and there is no limit on their number.
+  The phone also keeps the previous version of each file, so a crash or a damaged file can't wipe your history.
+- **Backup and restore** (Settings → Data): one file with all readings, sleep and settings, saved where you choose and
+  read back to check it. Restoring only adds what is missing. The file isn't locked with a password.
+- **Google's phone backup leaves this app out**, so health data doesn't go to the cloud by itself.
+- **Sleep in the Morning report.**
+- **Follow Do Not Disturb** (Device → Notifications, on by default): the watch only gets notifications the phone lets through. Calls still show.
+- **App icons** for Telegram, Gmail, Snapchat, TikTok and WhatsApp Business. A watch that doesn't know an icon shows nothing,
+  so test each one first and then switch it on.
+- **Camera** (Device → Camera): a viewfinder with front and back camera and flash; the button on the watch takes the photo.
+  Photos go to the gallery, in Pictures/HK9 Watch.
+- **Blood pressure from the phone:** start a measurement in Health → Pressure.
+- **Contacts on the watch** (Device): send up to 8 people and an SOS contact. This may replace the contacts already on the watch.
+- **Drink reminder** (Device → Reminders), and music volume set on the watch now changes the phone's volume.
+- These watch commands come from related watches and aren't tried on the HK9 yet: contacts, drink reminder, pressure start, volume.
+- **The right time when travelling:** the watch's clock follows time zone and summer time changes by itself, and
+  readings taken before the change keep their real time.
 
 ## What's new in 2.4
 
@@ -63,6 +83,8 @@ Nothing is ever deleted by these filters.
 
 Yellow warnings are normal. Only red errors stop the build – screenshot them and send to Claude.
 
+Tests: `./gradlew testDebugUnitTest`
+
 ## Install on the phone
 
 1. Copy `app-debug.apk` to the phone and open it (allow "Install unknown apps").
@@ -89,12 +111,14 @@ The watch has no Wi-Fi, SIM or GPS; online features come from the phone over Blu
 - Weather: exists on WearFit watches (current, forecast, min/max via 0x88, city, pressure/UV),
   but the byte layouts aren't public. Not added, to avoid sending bad data.
 - ChatGPT assistant, app market, AI watch faces: proprietary WearFit Pro server traffic.
-- Custom watch-face upload: only proven on the HK11 PRO-A; the app only reads your screen size and watch type.
-- Contacts sync, sport modes, sleep details, brightness/vibration: no public commands found.
+- Your own layout and digits on SiFli-type watches: your photo goes behind a ready-made face.
+- Sport modes, brightness/vibration, now-playing song title: no public commands found.
 Unknown messages from the watch are marked ★ UNKNOWN in the log so they can be added later.
 
 ## Protocol sources (no code copied)
 
+- github.com/andrewr8712/hk11-custom-watchfaces – WF watch face file and how it is sent (proven on an HK11 PRO-A)
+- github.com/VeriBotOfficial/Plum-Watch – research notes: SiFli packages, camera messages
 - github.com/milcorix/wearfit-pro-ble – WearFit Pro handshake, heartbeat, device info, health frames
 - github.com/fbiego/dt78 – WearFit 2.0 commands (settings, battery, health, music, notification icons)
 - Gadgetbridge Makibes HR3 / WearFit documentation – frame format, fitness sync

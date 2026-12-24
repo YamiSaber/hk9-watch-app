@@ -37,6 +37,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -70,6 +71,7 @@ fun DeviceScreen(prefs: Prefs, page: String?, setPage: (String?) -> Unit, openFa
         "reminders" -> RemindersPage(prefs, back)
         "profile" -> ProfilePage(prefs, back)
         "camera" -> CameraPage(back)
+        "contacts" -> ContactsPage(prefs, back)
         "advanced" -> AdvancedPage(prefs, back)
         "battery" -> BatteryPage(prefs, back)
         "tabletest" -> TableTestPage(back)
@@ -161,13 +163,14 @@ private fun DeviceHub(prefs: Prefs, open: (String) -> Unit, openFaces: () -> Uni
             NavRow(Icons.Filled.Palette, RingMove, "Watch faces", "Switch faces · face studio with your photo") { openFaces() }
             NavRow(Icons.Filled.WbSunny, Warn, "Weather", if (prefs.weatherOn) (prefs.weatherCity ?: if (prefs.weatherAuto) "My location" else "Set your city") else "Off") { open("weather") }
             NavRow(Icons.Filled.Brightness6, OxygenColor, "Display & health", "Clock, wake, sleep, hourly checks") { open("display") }
-            NavRow(Icons.Filled.PhotoCamera, PressureColor, "Camera remote", "Experimental") { open("camera") }
+            NavRow(Icons.Filled.PhotoCamera, PressureColor, "Camera", "Take photos with the watch button") { open("camera") }
         }
         Section("Phone link") {
             NavRow(Icons.Filled.Notifications, Bad, "Notifications", if (prefs.notificationsOn) "On" else "Off") { open("notifications") }
             NavRow(Icons.Filled.Call, Good, "Calls & audio", if (prefs.callAudioWatch) "Talk on the watch" else "Talk on the phone") { open("calls") }
+            NavRow(Icons.Filled.Contacts, RingDistance, "Contacts on the watch", "Up to ${WatchContact.MAX} people to call") { open("contacts") }
             NavRow(Icons.Filled.Alarm, Warn, "Alarms", "${(0 until ALARM_COUNT).count { prefs.alarm(it).on }} on") { open("alarms") }
-            NavRow(Icons.Filled.Timer, RingDistance, "Reminders & quiet hours", "Move, lost phone, do not disturb") { open("reminders") }
+            NavRow(Icons.Filled.Timer, RingDistance, "Reminders & quiet hours", "Move, water, lost phone, do not disturb") { open("reminders") }
         }
         Section("You") {
             NavRow(Icons.Filled.Person, Accent, "Profile & goals", "${prefs.stepGoal} steps a day") { open("profile") }
@@ -255,7 +258,13 @@ private val FACE_PRESETS = listOf(
     listOf(Color(0xFF000000), Color(0xFF000000)),   // Pure black (best for battery)
 )
 
+/** Public collection with faces for 410 × 494 SiFli watches. Opened in the browser; the app downloads nothing itself. */
+private const val FACE_SOURCE = "https://github.com/VeriBotOfficial/Plum-Watch/tree/main/store/watchfaces"
+
 data class FaceLook(val style: Int, val color: Color, val preset: Int, val dim: Int, val showDate: Boolean, val showData: Boolean)
+
+/** The screen size the watch reported, needed to check and make faces. */
+private fun screenOf(st: UiState): Pair<Int, Int>? = st.screen?.split(" × ")?.mapNotNull { it.toIntOrNull() }?.takeIf { it.size == 2 }?.let { it[0] to it[1] }
 
 private fun lookFrom(prefs: Prefs) = FaceLook(prefs.faceStyle.coerceIn(0, FACE_STYLES.lastIndex),
     FACE_COLORS[prefs.faceColor.coerceIn(0, FACE_COLORS.lastIndex)], prefs.faceBgPreset.coerceIn(0, FACE_PRESETS.lastIndex),
@@ -287,6 +296,62 @@ fun FacesScreen(prefs: Prefs, onBack: (() -> Unit)? = null) {
         }
     }
 
+    // A face or app that was checked and waits for the user's OK.
+    var toSend by remember { mutableStateOf<WatchFile?>(null) }
+    var problem by remember { mutableStateOf<String?>(null) }
+    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val size = screenOf(WatchState.ui.value)
+        if (uri != null && size != null) scope.launch {
+            problem = null
+            try {
+                toSend = withContext(Dispatchers.IO) {
+                    val name = uri.lastPathSegment?.substringAfterLast('/')?.take(60) ?: "File"
+                    ctx.contentResolver.openInputStream(uri)?.use { WatchFile.read(name, it, size.first, size.second) }
+                } ?: throw WatchFile.Refused("Couldn't open the file.")
+            } catch (e: Exception) { problem = if (e is WatchFile.Refused) e.message else "Couldn't read the file." }
+        }
+    }
+    // For watches that take packages: a ready-made face, kept in the app so a new photo needs no new download.
+    val baseFile = remember { File(ctx.filesDir, "face_base.zip") }
+    var base by remember { mutableStateOf<WatchFile.Pack?>(null) }
+    var marks by remember { mutableStateOf(prefs.faceMarks) }
+    var busy by remember { mutableStateOf(false) }
+    var preview by remember { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(st.screen) {
+        val (w, h) = screenOf(st) ?: return@LaunchedEffect
+        base = withContext(Dispatchers.IO) { runCatching { baseFile.inputStream().use { WatchFile.read("the chosen face", it, w, h) } as? WatchFile.Pack }.getOrNull() }
+    }
+    val basePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val size = screenOf(WatchState.ui.value)
+        if (uri != null && size != null) scope.launch {
+            problem = null
+            try {
+                base = withContext(Dispatchers.IO) {
+                    val copy = File(ctx.cacheDir, "face_base.zip")
+                    ctx.contentResolver.openInputStream(uri)?.use { i -> copy.outputStream().use { i.copyTo(it) } } ?: throw WatchFile.Refused("Couldn't open the file.")
+                    val f = copy.inputStream().use { WatchFile.read("the chosen face", it, size.first, size.second) }
+                    if (f !is WatchFile.Pack || f.app) throw WatchFile.Refused("Choose a watch face package (.zip).")
+                    copy.copyTo(baseFile, overwrite = true); copy.delete()
+                    f
+                }
+            } catch (e: Exception) { problem = if (e is WatchFile.Refused) e.message else "Couldn't read the file." }
+        }
+    }
+    toSend?.let { f ->
+        AlertDialog(onDismissRequest = { toSend = null; preview = null },
+            title = { Text(if (f is WatchFile.Pack && f.app) "Install this app?" else "Send this face?") },
+            text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                preview?.let {
+                    Image(it.asImageBitmap(), contentDescription = "Your background", Modifier.width(150.dp).align(Alignment.CenterHorizontally))
+                    Text("This is the background as the watch will get it. The watch draws the live time and numbers on top.")
+                }
+                Text("${f.name} (${(f.size + 1023) / 1024} KB)\n\nThis isn't proven on the HK9 yet. If the watch misbehaves afterwards, choose another face on it or restart it. " +
+                "In the worst case the watch may need a factory reset, which erases what's stored on the watch. Your history in this app stays." +
+                if (f is WatchFile.Pack) "\n\nA package contains code that runs on the watch. Only use files from someone you trust." else "") } },
+            confirmButton = { TextButton(onClick = { toSend = null; preview = null; problem = null; svc()?.sendFile(f) }) { Text("Send") } },
+            dismissButton = { TextButton(onClick = { toSend = null; preview = null }) { Text("Cancel") } })
+    }
+
     Page("Watch faces", onBack) {
         Section("Your design") {
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -301,6 +366,19 @@ fun FacesScreen(prefs: Prefs, onBack: (() -> Unit)? = null) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 (6..10).forEach { n -> FaceChip(n, face == n, Modifier.weight(1f)) { face = n; svc()?.setBuiltInFace(n) } }
             }
+        }
+
+        Section("Install a face or app from a file") {
+            Hint("Experimental. Only files made for your exact screen and watch type are accepted. Charge the watch first and keep it next to the phone.")
+            OutlinedButton(onClick = { filePicker.launch(arrayOf("*/*")) }, enabled = st.fileKind != null && st.sendProgress == null && screenOf(st) != null,
+                modifier = Modifier.fillMaxWidth()) { Text("Choose a file (.zip or .bin)") }
+            if (st.conn == Conn.CONNECTED && st.fileKind == null) Hint("This watch has no channel for receiving files.")
+            st.sendProgress?.let { p ->
+                Text("Sending… ${(p * 100).toInt()}%", fontSize = 14.sp)
+                LinearProgressIndicator(progress = { p }, modifier = Modifier.fillMaxWidth())
+                TextButton(onClick = { svc()?.cancelFile() }) { Text("Stop", color = Bad) }
+            }
+            (problem ?: st.sendNote)?.let { Text(it, fontSize = 14.sp) }
         }
 
         Section("Face studio") {
@@ -348,8 +426,45 @@ fun FacesScreen(prefs: Prefs, onBack: (() -> Unit)? = null) {
             }
             SwitchRow("Show date", showDate) { showDate = it; prefs.faceShowDate = it }
             SwitchRow("Show steps, heart and battery", showData) { showData = it; prefs.faceShowData = it }
-            Button(onClick = {}, enabled = false, modifier = Modifier.fillMaxWidth()) { Text("Send to watch – coming in a later update") }
-            Hint("Your HK9 uses a custom face file format that isn't public yet. The design is saved, and sending will be added once the format is worked out for your firmware.")
+            if (st.fileKind == "face") {
+                Button(onClick = { scope.launch {
+                    val (w, h) = screenOf(st) ?: return@launch
+                    val g = FACE_PRESETS[look.preset]
+                    val made = withContext(Dispatchers.Default) { runCatching {
+                        WatchFile.Face("Your design", FaceDesign.build(w, h, bg, look.dim, g.first().toArgb() to g.last().toArgb(), look.style, look.color.toArgb()))
+                    } }
+                    made.onSuccess { toSend = it }.onFailure { problem = it.message ?: "Couldn't make the face." }
+                } }, enabled = st.sendProgress == null && screenOf(st) != null, modifier = Modifier.fillMaxWidth()) { Text("Send to watch") }
+                Hint("The time is live on the watch. The date, steps, heart and battery can't be shown on your own face yet.")
+            } else if (st.fileKind == "pack") {
+                Hint("Your watch needs a ready-made face to put your photo on. The hands or digits come from that face, so the layout and colour above don't change them. " +
+                    "Get a .zip made for 410 × 494, then choose it here.")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(FACE_SOURCE))) } }, Modifier.weight(1f)) { Text("Find faces") }
+                    OutlinedButton(onClick = { basePicker.launch(arrayOf("*/*")) }, Modifier.weight(1f), enabled = screenOf(st) != null) { Text(if (base == null) "Choose face" else "Change face") }
+                }
+                SwitchRow("Keep the face's own numbers and marks", marks) { marks = it; prefs.faceMarks = it }
+                Button(onClick = { scope.launch {
+                    val (w, h) = screenOf(st) ?: return@launch
+                    val b = base ?: return@launch
+                    val g = FACE_PRESETS[look.preset]; val photo = bg
+                    problem = null; busy = true
+                    val made = withContext(Dispatchers.Default) { runCatching {
+                        PhotoPack.build(b, w, h, marks) { pw, ph -> FaceDesign.pixels(pw, ph, photo, look.dim, g.first().toArgb() to g.last().toArgb()) }
+                    } }
+                    busy = false
+                    made.onSuccess { preview = Bitmap.createBitmap(it.preview.argb, it.preview.width, it.preview.height, Bitmap.Config.ARGB_8888); toSend = it.pack }
+                        .onFailure { problem = if (it is WatchFile.Refused) it.message else "Couldn't make the face." }
+                } }, enabled = base != null && !busy && st.sendProgress == null && screenOf(st) != null, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (busy) "Preparing…" else "See it and send to watch")
+                }
+                st.sendProgress?.let { p -> Text("Sending… ${(p * 100).toInt()}%", fontSize = 14.sp); LinearProgressIndicator(progress = { p }, modifier = Modifier.fillMaxWidth()) }
+                (problem ?: st.sendNote)?.let { Text(it, fontSize = 14.sp) }
+                Hint("If the same ready-made face is already on the watch, this one takes its place.")
+            } else Hint(when {
+                st.conn != Conn.CONNECTED -> "Connect the watch to see if it can receive your design."
+                else -> "This watch has no channel for receiving faces. The design is saved in the app."
+            })
         }
     }
 }
@@ -592,6 +707,10 @@ private fun RemindersPage(prefs: Prefs, onBack: () -> Unit) {
     var sedStart by remember { mutableIntStateOf(prefs.sedentaryStart) }
     var sedEnd by remember { mutableIntStateOf(prefs.sedentaryEnd) }
     var sedInterval by remember { mutableIntStateOf(prefs.sedentaryInterval) }
+    var waterOn by remember { mutableStateOf(prefs.waterOn) }
+    var waterStart by remember { mutableIntStateOf(prefs.waterStart) }
+    var waterEnd by remember { mutableIntStateOf(prefs.waterEnd) }
+    var waterInterval by remember { mutableIntStateOf(prefs.waterInterval) }
     fun push() = svc()?.syncSettings()
     Page("Reminders & quiet hours", onBack) {
         Section("Move reminder") {
@@ -605,6 +724,29 @@ private fun RemindersPage(prefs: Prefs, onBack: () -> Unit) {
             }
             TimeRow("From", sedStart, sedOn) { sedStart = it; prefs.sedentaryStart = it; push() }
             TimeRow("Until", sedEnd, sedOn) { sedEnd = it; prefs.sedentaryEnd = it; push() }
+        }
+        Section("Drink water") {
+            // The on/off list covers every reminder, so it follows each change.
+            fun water() { svc()?.syncWater(); if (prefs.timedUsed) svc()?.syncTimed() }
+            SwitchRow("Remind me to drink", waterOn, sub = "New. If the watch never reminds you, it doesn't have this feature.") { waterOn = it; prefs.waterOn = it; water() }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Every", fontSize = 14.sp)
+                listOf(30, 60, 90, 120).forEach { m ->
+                    FilterChip(selected = waterInterval == m, enabled = waterOn,
+                        onClick = { waterInterval = m; prefs.waterInterval = m; water() }, label = { Text("${m}m") })
+                }
+            }
+            TimeRow("From", waterStart, waterOn) { waterStart = it; prefs.waterStart = it; water() }
+            TimeRow("Until", waterEnd, waterOn) { waterEnd = it; prefs.waterEnd = it; water() }
+        }
+        Section("Every day at a set time") {
+            Hint("New. The watch buzzes even when the phone is away. If it never does, use an alarm instead, above all for medicine.")
+            listOf(1 to "Medicine", 0 to "Exercise", 2 to "Reading").forEach { (i, name) ->
+                var r by remember { mutableStateOf(prefs.timedReminder(i)) }
+                fun save(on: Boolean, minutes: Int) { prefs.setTimedReminder(i, on, minutes); r = prefs.timedReminder(i); svc()?.syncTimed() }
+                SwitchRow(name, r.on) { save(it, r.minutes) }
+                TimeRow("Time", r.minutes, r.on) { save(r.on, it) }
+            }
         }
         Section("Lost phone") {
             SwitchRow("Buzz when the phone is out of range", lost) { lost = it; prefs.lostReminder = it; push() }
@@ -730,6 +872,9 @@ private fun NotificationsPage(prefs: Prefs, onBack: () -> Unit) {
     var onlySelected by remember { mutableStateOf(prefs.onlySelectedApps) }
     var utf8 by remember { mutableStateOf(prefs.utf8Text) }
     var findSecs by remember { mutableIntStateOf(prefs.findPhoneSeconds) }
+    var dnd by remember { mutableStateOf(prefs.followDnd) }
+    var icons by remember { mutableStateOf(prefs.extraIcons) }
+    var swapFb by remember { mutableStateOf(prefs.swapFacebook) }
     val selected = remember { mutableStateListOf<String>().apply { addAll(prefs.allowedApps) } }
     var apps by remember { mutableStateOf<List<AppEntry>>(emptyList()) }
     var search by remember { mutableStateOf("") }
@@ -762,6 +907,10 @@ private fun NotificationsPage(prefs: Prefs, onBack: () -> Unit) {
                 SwitchRow("Only apps I choose", onlySelected, sub = if (onlySelected) "Pick apps below" else "All apps except system ones") {
                     onlySelected = it; prefs.onlySelectedApps = it
                 }
+                SwitchRow("Follow Do Not Disturb", dnd,
+                    sub = "While Do Not Disturb is on, the watch only gets notifications your phone lets through. Calls still show.") {
+                    dnd = it; prefs.followDnd = it
+                }
                 SwitchRow("Arabic letters", utf8,
                     sub = if (utf8) "On: Arabic and other languages are sent as they are. If the watch shows boxes or nothing, turn this off."
                           else "Off: English letters only (Arabic shows as ?)") {
@@ -774,6 +923,23 @@ private fun NotificationsPage(prefs: Prefs, onBack: () -> Unit) {
                     OutlinedButton(onClick = { svc()?.notifyWatch(Protocol.SRC_WHATSAPP, "تجربة: مرحبا من تطبيق الساعة") },
                         enabled = st.conn == Conn.CONNECTED, modifier = Modifier.weight(1f)) { Text("Test Arabic") }
                 }
+            }
+        }
+        item {
+            Section("App icons") {
+                val on = st.conn == Conn.CONNECTED
+                Hint("Your watch may not know every icon, and then it shows nothing. So test first: if the message appears with the right icon, switch that app on. Until then it arrives with the usual icon.")
+                Protocol.ExtraIcon.entries.forEach { icon ->
+                    IconRow(icon.label, icon.name in icons, on, { svc()?.notifyWatch(icon.code, "Test: ${icon.label}") }) { use ->
+                        icons = if (use) icons + icon.name else icons - icon.name
+                        prefs.extraIcons = icons
+                    }
+                }
+                IconRow("Swap Facebook and Messenger", swapFb, on,
+                    { svc()?.notifyWatch(Protocol.sourceFor("com.facebook.orca", swapFacebook = swapFb), "Test: Messenger") }) {
+                    swapFb = it; prefs.swapFacebook = it
+                }
+                Hint("The last test should show the Messenger icon. If it shows Facebook, switch it on.")
             }
         }
         item {
@@ -883,23 +1049,6 @@ private fun AudioChoice(title: String, sub: String, icon: ImageVector, selected:
     }
 }
 
-// ======================= CAMERA =======================
-
-@Composable
-private fun CameraPage(onBack: () -> Unit) {
-    val st by WatchState.ui.collectAsStateWithLifecycle()
-    Page("Camera remote", onBack) {
-        Section {
-            Hint("Puts the watch in camera mode so its shutter button works as a remote. Each press is counted below. Taking photos straight from the watch with your camera app is planned for a later update.")
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { svc()?.cameraMode(true) }, Modifier.weight(1f)) { Text("Camera mode on") }
-                OutlinedButton(onClick = { svc()?.cameraMode(false) }, Modifier.weight(1f)) { Text("Off") }
-            }
-            Stat("Shutter presses", "${st.cameraTriggers}", Accent)
-        }
-    }
-}
-
 // ======================= TOOLS & LOG =======================
 
 @Composable
@@ -1004,4 +1153,15 @@ object BuildConfigInfo {
     fun version(ctx: Context): String = try {
         ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: "?"
     } catch (_: Exception) { "?" }
+}
+
+/** One notification icon: send a test to the watch, and use it or not. */
+@Composable
+private fun IconRow(label: String, checked: Boolean, connected: Boolean, onTest: () -> Unit, onChange: (Boolean) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(label, Modifier.weight(1f))
+        TextButton(onClick = onTest, enabled = connected) { Text("Test") }
+        Gap(4)
+        Switch(checked = checked, onCheckedChange = onChange)
+    }
 }

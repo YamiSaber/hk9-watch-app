@@ -14,7 +14,7 @@ android {
         targetSdk = 35
         // Cloud builds number themselves (100 + build number) so every build is a newer version.
         val run = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()
-        val base = (project.findProperty("appVersion") as String?) ?: "2.4"
+        val base = (project.findProperty("appVersion") as String?) ?: "2.5"
         versionCode = if (run != null) 100 + run else 8
         versionName = if (run != null) "$base.$run" else base
     }
@@ -47,6 +47,7 @@ android {
     buildFeatures {
         compose = true
     }
+    testOptions.unitTests.isIncludeAndroidResources = true
 }
 
 dependencies {
@@ -61,4 +62,12 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("androidx.health.connect:connect-client:1.1.0")
+    // Camera page (the watch's button takes the photo)
+    implementation("androidx.camera:camera-camera2:1.4.2")
+    implementation("androidx.camera:camera-lifecycle:1.4.2")
+    implementation("androidx.camera:camera-view:1.4.2")
+
+    // Only for the tests (./gradlew testDebugUnitTest); not part of the app.
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.robolectric:robolectric:4.14.1")
 }

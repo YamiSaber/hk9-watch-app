@@ -25,6 +25,14 @@ class Prefs(context: Context) {
     /** true = only apps in the list; false = all apps except system noise */
     var onlySelectedApps by bool("only_selected", false)
 
+    /** Do Not Disturb on the phone also keeps notifications off the watch, except the ones it lets through. */
+    var followDnd by bool("follow_dnd", true)
+    /** Names of the [Protocol.ExtraIcon]s the user has seen working on the watch. */
+    var extraIcons: Set<String>
+        get() = p.getStringSet("extra_icons", emptySet()) ?: emptySet()
+        set(v) = p.edit().putStringSet("extra_icons", v).apply()
+    var swapFacebook by bool("swap_facebook", false)
+
     // Watch settings
     var is24h by bool("24h", true)
     var headsUp by bool("heads_up", true)
@@ -36,6 +44,21 @@ class Prefs(context: Context) {
     var sedentaryStart by int("sed_start", 9 * 60)
     var sedentaryEnd by int("sed_end", 18 * 60)
     var sedentaryInterval by int("sed_interval", 45)
+    var waterOn by bool("water_on", false)
+    var waterStart by int("water_start", 9 * 60)
+    var waterEnd by int("water_end", 21 * 60)
+    var waterInterval by int("water_interval", 60)
+    /** Reminders at a fixed time: 0 exercise, 1 medicine, 2 reading. Nothing is sent until one was changed. */
+    var timedUsed by bool("timed_used", false)
+    fun timedReminder(i: Int) = Alarm(i, p.getBoolean("timed_on_$i", false), p.getInt("timed_time_$i", listOf(18 * 60, 9 * 60, 21 * 60)[i]), 0x7f)
+    fun setTimedReminder(i: Int, on: Boolean, minutes: Int) {
+        p.edit().putBoolean("timed_on_$i", on).putInt("timed_time_$i", minutes).putBoolean("timed_used", true).apply()
+    }
+    /** People to call from the watch (see [WatchContact]); not part of the backup file, it holds other people's numbers. */
+    var watchContacts: String
+        get() = p.getString("watch_contacts", "") ?: ""
+        set(v) = p.edit().putString("watch_contacts", v).apply()
+    var sosContact by int("sos_contact", 0)
     var hourlyMeasure by bool("hourly_measure", true)
     var sleepStart by int("sleep_start", 23 * 60)
     var sleepEnd by int("sleep_end", 7 * 60)
@@ -67,6 +90,11 @@ class Prefs(context: Context) {
         get() = p.getString("charge_times", "") ?: ""
         set(v) = p.edit().putString("charge_times", v).apply()
 
+    /** What the watch's clock was set to and when (see [WatchClock]). */
+    var watchClock: String
+        get() = p.getString("watch_clock", "") ?: ""
+        set(v) = p.edit().putString("watch_clock", v).apply()
+
     // Table test (Device → Table test)
     var tableStart by long("table_start", 0L)          // 0 = not running
     var tableNotes: String
@@ -78,6 +106,9 @@ class Prefs(context: Context) {
     var tableWindows: String
         get() = p.getString("table_windows", "") ?: ""
         set(v) = p.edit().putString("table_windows", v).apply()
+
+    /** When the last backup file was saved (0 = never). */
+    var lastBackup by long("last_backup", 0L)
 
     // Health Connect (off until the user turns it on and allows it)
     var healthConnect by bool("health_connect", false)
@@ -139,6 +170,7 @@ class Prefs(context: Context) {
     var faceStyle by int("face_style", 0)
     var faceColor by int("face_color", 0)
     var faceBgPreset by int("face_preset", 0)      // gradient used when there's no photo
+    var faceMarks by bool("face_marks", true)      // keep the ready-made face's own numbers over the photo
     var faceDim by int("face_dim", 25)             // % darkening over a photo, for readable text
     var faceShowDate by bool("face_date", true)
     var faceShowData by bool("face_data", true)
@@ -166,6 +198,58 @@ class Prefs(context: Context) {
         .putInt("al_time_${a.id}", a.minutes)
         .putInt("al_rep_${a.id}", a.repeat)
         .apply()
+
+    // ---------- settings in a backup file ----------
+
+    /** The settings that go into a backup, with their current values. Only ones the user has changed. */
+    fun exportSettings(): Map<String, Any> {
+        val all = p.all
+        return BACKUP_KEYS.mapNotNull { (key, check) -> all[key]?.takeIf(check)?.let { key to it } }.toMap()
+    }
+
+    /** Takes over settings from a backup. Unknown names and values that make no sense are left out. Returns how many were set. */
+    fun importSettings(values: Map<String, Any>): Int {
+        val e = p.edit()
+        var n = 0
+        for ((key, v) in values) {
+            if (BACKUP_KEYS[key]?.invoke(v) != true) continue
+            when (v) {
+                is Boolean -> e.putBoolean(key, v)
+                is Int -> e.putInt(key, v)
+                is Float -> e.putFloat(key, v)
+                is String -> e.putString(key, v)
+                is Set<*> -> e.putStringSet(key, v.filterIsInstance<String>().toSet())
+                else -> continue
+            }
+            n++
+        }
+        e.apply()
+        return n
+    }
+
+    companion object {
+        /**
+         * Every setting a backup may hold, with a check of its type and range. Left out on purpose: the paired
+         * watch and its handshake, sync bookmarks and battery logs (they belong to this phone), the face photo
+         * (a file outside the app) and Health Connect (needs its own permission).
+         */
+        private val BACKUP_KEYS: Map<String, (Any) -> Boolean> = buildMap {
+            for (k in listOf("notif_on", "calls_on", "utf8_v2", "only_selected", "follow_dnd", "swap_facebook", "24h", "heads_up", "lost",
+                "quiet_on", "sed_on", "water_on", "timed_used", "timed_on_0", "timed_on_1", "timed_on_2", "hourly_measure", "full_year", "metric", "boot", "batt_alerts", "hide_suspicious", "power_save",
+                "weather_on", "celsius", "weather_auto", "call_audio_watch", "face_date", "face_data", "face_marks", "sleep_moved_v1")) put(k) { it is Boolean }
+            fun int(key: String, range: IntRange) = put(key) { it is Int && it in range }
+            val time = 0 until 24 * 60
+            for (k in listOf("quiet_start", "quiet_end", "sed_start", "sed_end", "water_start", "water_end", "timed_time_0", "timed_time_1", "timed_time_2", "sleep_start", "sleep_end")) int(k, time)
+            int("sed_interval", 15..180); int("water_interval", 15..240); int("height", 50..250); int("weight", 20..350); int("age", 1..120); int("goal", 500..100_000)
+            int("find_secs", 5..120); int("theme", 0..THEMES.lastIndex); int("accent", 0..ACCENTS.lastIndex); int("sync_min", 5..240)
+            int("face_builtin", 1..20); int("face_style", 0..20); int("face_color", 0..20); int("face_preset", 0..20); int("face_dim", 0..100)
+            int("sleep_card_style", 0..1)
+            for (i in 0 until ALARM_COUNT) { put("al_on_$i") { it is Boolean }; int("al_time_$i", time); int("al_rep_$i", 0..0xFF) }
+            put("w_lat") { it is Float && it in -90f..90f }; put("w_lon") { it is Float && it in -180f..180f }
+            put("w_city") { it is String }; put("today_order") { it is String }
+            for (k in listOf("apps", "today_hidden", "extra_icons")) put(k) { it is Set<*> }
+        }
+    }
 
     // --- small delegate helpers ---
     private fun bool(key: String, def: Boolean) = object : kotlin.properties.ReadWriteProperty<Any?, Boolean> {

@@ -114,7 +114,7 @@ object TableTest {
         if (WatchState.ui.value.measuringSpo2) svc?.measureSpo2(false)
         val now = System.currentTimeMillis()
         val end = minOf(now, start + MINUTES * 60_000L)
-        val windows = (WatchState.parseWindows(p.tableWindows) + listOf(start..end)).takeLast(10)
+        val windows = WatchState.parseWindows(p.tableWindows) + listOf(start..end)
         p.tableWindows = windows.joinToString(";") { "${it.first}-${it.last}" }
         WatchState.tableWindows = windows
         // Put back the last readings from your wrist (after an app restart they are simply empty until the next one).

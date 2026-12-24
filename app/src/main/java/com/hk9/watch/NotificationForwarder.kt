@@ -9,7 +9,7 @@ class NotificationForwarder : NotificationListenerService() {
 
     private val recent = LinkedHashMap<String, Long>()
 
-    override fun onNotificationPosted(sbn: StatusBarNotification) {
+    override fun onNotificationPosted(sbn: StatusBarNotification, rankingMap: RankingMap?) {
         val prefs = Prefs(this)
         if (!prefs.notificationsOn) return
         val service = WatchService.instance ?: return
@@ -27,6 +27,8 @@ class NotificationForwarder : NotificationListenerService() {
             if (pkg !in allowed) return
         } else if (pkg in SYSTEM_NOISE) return
 
+        if (prefs.followDnd && silencedByDnd(sbn.key, rankingMap)) return
+
         val extras = n.extras
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
         // The normal text is the actual message; big text often repeats it with extra lines.
@@ -43,10 +45,21 @@ class NotificationForwarder : NotificationListenerService() {
         if (recent.containsKey(key)) return
         recent[key] = now
 
-        service.notifyWatch(Protocol.sourceFor(pkg), message)
+        service.notifyWatch(Protocol.sourceFor(pkg, prefs.extraIcons, prefs.swapFacebook), message)
+    }
+
+    /** Do Not Disturb is on and this notification isn't one the user lets through (like a priority contact). */
+    private fun silencedByDnd(key: String, map: RankingMap?): Boolean {
+        val ranking = Ranking()
+        val allowed = map?.getRanking(key, ranking) == true && ranking.matchesInterruptionFilter()
+        return dndBlocks(currentInterruptionFilter, allowed)
     }
 
     companion object {
+        /** [filter] = the phone's Do Not Disturb state; unknown counts as off, so nothing is lost by mistake. */
+        fun dndBlocks(filter: Int, allowedThrough: Boolean) =
+            filter != INTERRUPTION_FILTER_ALL && filter != INTERRUPTION_FILTER_UNKNOWN && !allowedThrough
+
         val SYSTEM_NOISE = setOf(
             "android", "com.android.systemui", "com.android.providers.downloads",
             "com.google.android.gms", "com.android.vending", "com.android.phone",

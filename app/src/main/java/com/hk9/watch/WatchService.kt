@@ -85,6 +85,7 @@ class WatchService : Service() {
         WatchState.attach(this)
         WatchState.hideSuspicious = prefs.hideSuspicious
         findPhone = FindPhone(this)
+        clock = WatchClock(prefs.watchClock)
         loadCharges()
         createChannel()
         TableTest.resume(this)
@@ -93,7 +94,33 @@ class WatchService : Service() {
             this, btStateReceiver, IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED),
             ContextCompat.RECEIVER_NOT_EXPORTED
         )
+        ContextCompat.registerReceiver(
+            this, timeReceiver, IntentFilter(Intent.ACTION_TIMEZONE_CHANGED).apply { addAction(Intent.ACTION_TIME_CHANGED) },
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
     }
+
+    // ---------- time zone and clock changes ----------
+    private var clock = WatchClock()
+
+    /** The phone's time zone or clock changed (landed somewhere else, or set by hand): set the watch too. */
+    private val timeReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) = followPhoneClock()
+    }
+
+    private fun followPhoneClock() {
+        // Not ready yet: the first sync after connecting sets the time anyway.
+        if (WatchState.ui.value.conn != Conn.CONNECTED || writeChar == null || (prefs.handshakeOn && !handshakeDone)) return
+        val moved = clock.outdated(System.currentTimeMillis())
+        WatchState.log(if (moved) "Time zone changed – setting the watch's clock" else "Phone clock changed – setting the watch's clock")
+        syncTime()
+        // Get what the watch took on its old clock now, while the two can still be told apart.
+        if (moved) fetchActivity()
+    }
+
+    /** When a reading was really taken. [same] recognises it among the saved ones (see [WatchClock]). */
+    private fun momentOf(stamp: Calendar, same: (Sample) -> Boolean) =
+        clock.moment(stamp, System.currentTimeMillis()) { t -> WatchState.hasReading(t, same) }
 
     /** Bluetooth turned off -> stop cleanly; turned back on -> reconnect by itself. */
     private val btStateReceiver = object : BroadcastReceiver() {
@@ -103,7 +130,7 @@ class WatchService : Service() {
                     WatchState.log("Bluetooth turned off")
                     main.removeCallbacksAndMessages(null)
                     closeGatt()
-                    WatchState.set { it.copy(conn = Conn.DISCONNECTED, measuringHr = false) }
+                    WatchState.set { it.copy(conn = Conn.DISCONNECTED, measuringHr = false, measuringBp = false) }
                     updateNotif("Bluetooth is off")
                 }
                 BluetoothAdapter.STATE_ON -> {
@@ -139,6 +166,7 @@ class WatchService : Service() {
 
     override fun onDestroy() {
         try { unregisterReceiver(btStateReceiver) } catch (_: Exception) {}
+        try { unregisterReceiver(timeReceiver) } catch (_: Exception) {}
         wantConnected = false
         scope.cancel()
         closeGatt()
@@ -302,7 +330,7 @@ class WatchService : Service() {
         WatchState.log("Disconnected by you – the app won't reconnect until you tap Connect")
         main.removeCallbacksAndMessages(null)
         closeGatt()
-        WatchState.set { it.copy(conn = Conn.DISCONNECTED, measuringHr = false) }
+        WatchState.set { it.copy(conn = Conn.DISCONNECTED, measuringHr = false, measuringBp = false) }
         updateNotif("Disconnected")
     }
 
@@ -314,6 +342,7 @@ class WatchService : Service() {
     }
 
     private fun closeGatt() {
+        sending?.cancel(kotlinx.coroutines.CancellationException("The connection to the watch was lost. The face or app wasn't finished."))
         queue.clear()
         busy = false
         writeChar = null
@@ -344,7 +373,7 @@ class WatchService : Service() {
                     main.postDelayed({ if (!discovered && gatt === g) discover(g) }, 1500)
                 } else {
                     WatchState.log("Disconnected (status $status)")
-                    WatchState.set { it.copy(conn = Conn.DISCONNECTED, measuringHr = false) }
+                    WatchState.set { it.copy(conn = Conn.DISCONNECTED, measuringHr = false, measuringBp = false) }
                     updateNotif("Disconnected – reconnecting…")
                     if (status != BluetoothGatt.GATT_SUCCESS) {
                         failures++
@@ -382,8 +411,12 @@ class WatchService : Service() {
         override fun onCharacteristicWrite(g: BluetoothGatt, c: BluetoothGattCharacteristic, status: Int) {
             main.post {
                 if (status != BluetoothGatt.GATT_SUCCESS) WatchState.log("Write failed ($status)")
-                busy = false
-                next()
+                if (filePause) {
+                    // Give the watch a moment to store each piece.
+                    filePause = false
+                    val seq = opSeq
+                    main.postDelayed({ if (seq == opSeq) { busy = false; next() } }, 12)
+                } else { busy = false; next() }
             }
         }
 
@@ -448,7 +481,12 @@ class WatchService : Service() {
             else -> "unknown"
         }
         WatchState.log("Watch family: $family")
-        WatchState.set { it.copy(family = family) }
+        val kind = when {
+            fileChannel(g, "pack") != null -> "pack"
+            fileChannel(g, "face") != null -> "face"
+            else -> null
+        }
+        WatchState.set { it.copy(family = family, fileKind = kind) }
 
         if (!found) {
             WatchState.log("Wearfit service NOT found. See Tools → Services and send that list for support.")
@@ -545,7 +583,7 @@ class WatchService : Service() {
 
     private val periodic = object : Runnable {
         override fun run() {
-            if (WatchState.ui.value.conn == Conn.CONNECTED) {
+            if (WatchState.ui.value.conn == Conn.CONNECTED && sending == null) {
                 fetchActivity()
                 if (Calendar.getInstance().get(Calendar.HOUR_OF_DAY) == 3) syncTime()
                 if (prefs.weatherOn && System.currentTimeMillis() - (WatchState.ui.value.weather?.updated ?: 0) > 3 * 3600_000L)
@@ -558,7 +596,8 @@ class WatchService : Service() {
     // ---------- ordered write queue ----------
 
     private sealed class Op {
-        class Write(val c: BluetoothGattCharacteristic, val data: ByteArray) : Op()
+        /** [file]: part of a file. Sent without waiting for the watch each time, with a short pause after it. */
+        class Write(val c: BluetoothGattCharacteristic, val data: ByteArray, val file: Boolean = false) : Op()
         class Enable(val c: BluetoothGattCharacteristic) : Op()
     }
 
@@ -573,7 +612,9 @@ class WatchService : Service() {
         busy = true
         val ok: Boolean = when (op) {
             is Op.Write -> {
-                val type = if (op.c.properties and BluetoothGattCharacteristic.PROPERTY_WRITE != 0)
+                val quick = op.file && op.c.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE != 0
+                filePause = op.file
+                val type = if (!quick && op.c.properties and BluetoothGattCharacteristic.PROPERTY_WRITE != 0)
                     BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
                 else BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
                 if (Build.VERSION.SDK_INT >= 33) {
@@ -616,13 +657,16 @@ class WatchService : Service() {
     }
 
     private var opSeq = 0
+    private var filePause = false
     private var retries = 0
 
     /** Send one protocol frame (chunked to 20-byte writes). */
     fun send(frame: ByteArray, label: String? = null): Boolean {
         val c = writeChar ?: run { WatchState.log("Not connected – can't send ${label ?: ""}"); return false }
         if (label != null) WatchState.log("→ $label")
-        WatchState.log("TX ${Protocol.hex(frame)}")
+        // Names and phone numbers of contacts stay out of the log altogether.
+        if (frame.size > 4 && (frame[4] == 0xA2.toByte() || frame[4] == 0xA3.toByte())) WatchState.log("TX one contact line")
+        else WatchState.log("TX ${Protocol.hex(frame)}")
         for (part in Protocol.chunk(frame, maxWrite)) queue.add(Op.Write(c, part))
         next()
         return true
@@ -659,6 +703,8 @@ class WatchService : Service() {
     private val watchdog = object : Runnable {
         override fun run() {
             val now = System.currentTimeMillis()
+            // Summer time starts or ends without any message from Android, so check here as well.
+            if (clock.outdated(now)) followPhoneClock()
             if (WatchState.ui.value.conn == Conn.CONNECTED && wantConnected) {
                 if (pinged > 0 && lastRx < pinged && now - pinged > 20_000) {
                     probeMisses++
@@ -666,7 +712,7 @@ class WatchService : Service() {
                         WatchState.log("Bluetooth link is gone – reconnecting")
                         pinged = 0; probeMisses = 0
                         closeGatt()
-                        WatchState.set { it.copy(conn = Conn.DISCONNECTED, measuringHr = false) }
+                        WatchState.set { it.copy(conn = Conn.DISCONNECTED, measuringHr = false, measuringBp = false) }
                         updateNotif("Reconnecting…")
                         reconnectDelay = 2000L
                         scheduleReconnect()
@@ -693,6 +739,7 @@ class WatchService : Service() {
 
     private fun onPacket(uuid: UUID, value: ByteArray) {
         lastRx = System.currentTimeMillis()
+        if (sending != null && (uuid == Protocol.FILE_NOTIFY || uuid == Protocol.SIFLI_DATA)) { answers.trySend(value); return }
         WatchState.log("RX ${short(uuid)} ${Protocol.hex(value)}")
         if (uuid != Protocol.CHAR_NOTIFY || value.isEmpty()) return
 
@@ -748,12 +795,13 @@ class WatchService : Service() {
                     finishHandshake("watch accepted (code ${r.code})")
                 }
             is Protocol.Report.HealthSample -> {
-                val t = r.time.timeInMillis
-                // This frame is stamped with the hour only, so it counts as "on charger" only if the whole hour was.
-                val charger = onChargerHour(t)
                 // Save every value in this frame, oxygen and pressure included (they used to be shown only).
                 val bp = if (r.sys != null && r.dia != null) "${r.sys}/${r.dia}" else null
-                WatchState.addSample(Sample(t, r.steps.takeIf { it > 0 }, r.bpm, r.spo2, bp, charger = charger))
+                val steps = r.steps.takeIf { it > 0 }
+                val t = momentOf(r.time) { it.steps == steps && it.bpm == r.bpm && it.spo2 == r.spo2 && it.bp == bp }
+                // This frame is stamped with the hour only, so it counts as "on charger" only if the whole hour was.
+                val charger = onChargerHour(t)
+                WatchState.addSample(Sample(t, steps, r.bpm, r.spo2, bp, charger = charger))
                 if (!charger) WatchState.set { st ->
                     st.copy(
                         spo2 = r.spo2 ?: st.spo2,
@@ -810,12 +858,12 @@ class WatchService : Service() {
                 }
             }
             is Protocol.Report.StepsSample -> {
-                val t = r.time.timeInMillis
+                val t = momentOf(r.time) { it.steps == r.steps }
                 WatchState.addSample(Sample(t, r.steps, null))
                 if (t > prefs.lastStepSample) prefs.lastStepSample = t
             }
             is Protocol.Report.HrSample -> {
-                val t = r.time.timeInMillis
+                val t = momentOf(r.time) { it.bpm == r.bpm }
                 val charger = onCharger(t)
                 WatchState.addSample(Sample(t, null, r.bpm, charger = charger))
                 if (t > prefs.lastHrSample) prefs.lastHrSample = t
@@ -830,14 +878,14 @@ class WatchService : Service() {
                 }
             }
             is Protocol.Report.Spo2Sample -> {
-                val t = r.time.timeInMillis
+                val t = momentOf(r.time) { it.spo2 == r.value }
                 val charger = onCharger(t)
                 WatchState.addSample(Sample(t, null, null, spo2 = r.value, charger = charger))
                 if (charger) return
                 if (r.value in 50..100) showLatest(t) { it.copy(spo2 = r.value) }
             }
             is Protocol.Report.BpSample -> {
-                val t = r.time.timeInMillis
+                val t = momentOf(r.time) { it.bp == "${r.sys}/${r.dia}" }
                 val charger = onCharger(t)
                 WatchState.addSample(Sample(t, null, null, bp = "${r.sys}/${r.dia}", charger = charger))
                 if (charger) return
@@ -854,16 +902,32 @@ class WatchService : Service() {
                 }
             }
             is Protocol.Report.Music -> mediaKey(r.action)
-            is Protocol.Report.Camera -> {
-                WatchState.log("Watch camera button: ${if (r.on) "pressed" else "off"}")
-                WatchState.set { it.copy(cameraTriggers = it.cameraTriggers + 1) }
+            is Protocol.Report.Volume -> {
+                val am = getSystemService(android.media.AudioManager::class.java)
+                val stream = android.media.AudioManager.STREAM_MUSIC
+                try { am.setStreamVolume(stream, Math.round(r.level / 100f * am.getStreamMaxVolume(stream)), 0) } catch (_: SecurityException) {}
+                WatchState.log("Music volume ${r.level}%")
             }
+            is Protocol.Report.Camera -> {
+                // Right after camera mode is switched on, the same message can be the watch's "OK" instead of a press.
+                val echo = System.currentTimeMillis() - cameraOnAt < 700
+                WatchState.log("Watch camera button: ${if (!r.on) "off" else if (echo) "ready" else "pressed"}")
+                if (r.on && !echo) {
+                    if (CameraRemote.onScreen) WatchState.set { it.copy(cameraTriggers = it.cameraTriggers + 1) }
+                    else alert(4, "Take photos with your watch", "Tap to open the camera.", page = "camera")
+                }
+            }
+            is Protocol.Report.CameraFlip -> WatchState.set { it.copy(cameraFlips = it.cameraFlips + 1) }
             is Protocol.Report.BloodPressure -> {
+                val measuring = WatchState.ui.value.measuringBp
+                // While measuring, the watch may first send empty or impossible values; wait for a real one.
+                if (measuring && (r.sys !in 40..300 || r.dia !in 20..200 || r.sys <= r.dia)) return
                 WatchState.set { it.copy(bloodPressure = "${r.sys}/${r.dia}") }
                 saveLive(bp = "${r.sys}/${r.dia}")
+                if (measuring) finishBp("Result: ${r.sys}/${r.dia} mmHg – saved.")
             }
             is Protocol.Report.SleepSegment -> {
-                val t = r.time.timeInMillis
+                val t = clock.moment(r.time, System.currentTimeMillis()) { WatchState.hasSleep(it, r.type, r.minutes) }
                 WatchState.addSleep(SleepSeg(t, r.type, r.minutes))
                 if (t > prefs.lastSleepSample) prefs.lastSleepSample = t
             }
@@ -902,13 +966,14 @@ class WatchService : Service() {
         }
     }
 
-    fun alert(id: Int, title: String, text: String) {
+    fun alert(id: Int, title: String, text: String, page: String? = null) {
         val nm = getSystemService(NotificationManager::class.java)
         try {
             nm.createNotificationChannel(NotificationChannel(ALERTS, "Watch alerts", NotificationManager.IMPORTANCE_DEFAULT).apply {
-                description = "Battery full / battery low"
+                description = "Battery full or low, camera"
             })
-            val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+            val open = PendingIntent.getActivity(this, if (page == null) 0 else 100 + id,
+                Intent(this, MainActivity::class.java).apply { if (page != null) putExtra(MainActivity.PAGE, page) }, PendingIntent.FLAG_IMMUTABLE)
             nm.notify(100 + id, NotificationCompat.Builder(this, ALERTS)
                 .setSmallIcon(R.drawable.ic_stat_watch)
                 .setContentTitle(title).setContentText(text)
@@ -1004,8 +1069,7 @@ class WatchService : Service() {
         }
         val start = System.currentTimeMillis()
         WatchState.set { it.copy(syncing = true, syncNote = null) }
-        send(Protocol.timeMode(prefs.is24h), "Time format")
-        send(Protocol.setDateTime(Calendar.getInstance(), prefs.fullYear), "Set time")
+        syncTime()
         syncSettings()
         syncProfile()
         syncAlarms()
@@ -1035,7 +1099,8 @@ class WatchService : Service() {
 
     fun syncTime() {
         send(Protocol.timeMode(prefs.is24h), "Time format")
-        send(Protocol.setDateTime(Calendar.getInstance(), prefs.fullYear), "Set time")
+        if (send(Protocol.setDateTime(Calendar.getInstance(), prefs.fullYear), "Set time") &&
+            clock.set(System.currentTimeMillis())) prefs.watchClock = clock.toString()
     }
 
     fun syncSettings() {
@@ -1049,11 +1114,20 @@ class WatchService : Service() {
             Protocol.sedentary(prefs.sedentaryOn, prefs.sedentaryStart / 60, prefs.sedentaryStart % 60,
                 prefs.sedentaryEnd / 60, prefs.sedentaryEnd % 60, prefs.sedentaryInterval), "Move reminder"
         )
+        if (prefs.waterOn) syncWater()
+        if (prefs.timedUsed) syncTimed()
         send(Protocol.hourlyMeasure(prefs.hourlyMeasure), "Hourly health check")
         send(
             Protocol.sleepTime(prefs.sleepStart / 60, prefs.sleepStart % 60,
                 prefs.sleepEnd / 60, prefs.sleepEnd % 60), "Sleep time"
         )
+    }
+
+    /** Medicine, exercise and reading reminders, then the list of which reminders are on. */
+    fun syncTimed() {
+        val timed = (0..2).map { prefs.timedReminder(it) }
+        timed.forEachIndexed { i, t -> send(Protocol.timedReminder(i, t.on, t.minutes / 60, t.minutes % 60), "Reminder ${i + 1}") }
+        send(Protocol.reminderMask(prefs.sedentaryOn, prefs.waterOn, timed.map { it.on }), "Reminders on/off")
     }
 
     fun syncProfile() = send(
@@ -1073,7 +1147,7 @@ class WatchService : Service() {
         // Battery first: its reply tells us if the watch is on the charger before the readings arrive.
         send(Protocol.batteryRequest())
         WatchState.set { it.copy(lastSync = System.currentTimeMillis()) }
-        fun cal(ms: Long): Calendar? = if (ms <= 0) null else Calendar.getInstance().apply { timeInMillis = ms }
+        fun cal(ms: Long): Calendar? = if (ms <= 0) null else clock.askFrom(ms)
         // One hour back for steps & hourly health: that hour may have newer values than the last time we asked.
         send(Protocol.requestFitness(cal((prefs.lastStepSample - 3600_000L).coerceAtLeast(0L)), cal(prefs.lastHrSample)), "Fetch steps & heart rate")
         send(Protocol.requestSleep(cal(prefs.lastSleepSample)), "Fetch sleep")
@@ -1241,7 +1315,102 @@ class WatchService : Service() {
         }
     }
 
-    fun cameraMode(on: Boolean) = send(Protocol.cameraMode(on), if (on) "Camera mode ON" else "Camera mode OFF")
+    // ---------- sending faces and apps ----------
+    private var sending: kotlinx.coroutines.Job? = null
+    private val answers = kotlinx.coroutines.channels.Channel<ByteArray>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+
+    private fun fileChannel(g: BluetoothGatt, kind: String): Pair<BluetoothGattCharacteristic, BluetoothGattCharacteristic>? {
+        fun find(u: UUID) = g.services.firstNotNullOfOrNull { it.getCharacteristic(u) }
+        val write = find(if (kind == "pack") Protocol.SIFLI_DATA else Protocol.FILE_WRITE) ?: return null
+        val notify = (if (kind == "pack") write else find(Protocol.FILE_NOTIFY)) ?: return null
+        return write to notify
+    }
+
+    /** Sends a checked file. Progress and result show up in [UiState.sendProgress] and [UiState.sendNote]. */
+    fun sendFile(f: WatchFile) {
+        if (sending != null) return
+        fun stop(why: String) = WatchState.set { it.copy(sendProgress = null, sendNote = why) }
+        val st = WatchState.ui.value
+        val g = gatt
+        if (g == null || st.conn != Conn.CONNECTED || (prefs.handshakeOn && !handshakeDone)) return stop("Connect the watch first.")
+        val kind = if (f is WatchFile.Pack) "pack" else "face"
+        val (write, notify) = fileChannel(g, kind).takeIf { st.fileKind == kind } ?: return stop("This file is for another type of watch. Nothing was sent.")
+        if (!st.charging && (st.battery ?: 0) < 30) return stop("Charge the watch to at least 30% first.")
+        val link = object : FileLink {
+            override val maxWrite get() = this@WatchService.maxWrite
+            override suspend fun command(bytes: ByteArray) { sendRaw(bytes) }
+            override suspend fun file(bytes: ByteArray) { queue.add(Op.Write(write, bytes, file = true)); next() }
+            override suspend fun answer() = answers.receive()
+        }
+        while (answers.tryReceive().isSuccess) { /* old messages */ }
+        WatchState.log("Sending ${f.name} (${f.size / 1024} KB) to the watch")
+        WatchState.set { it.copy(sendProgress = 0f, sendNote = null) }
+        val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            val result = try {
+                queue.add(Op.Enable(notify)); next()
+                kotlinx.coroutines.delay(600)
+                g.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH)
+                FileSender(link) { p -> WatchState.set { it.copy(sendProgress = p) } }.send(f)
+                "Sent, and the watch confirmed it. Check the watch's screen."
+            } catch (e: FileSender.Failed) { e.message!! }
+            catch (e: kotlinx.coroutines.CancellationException) { e.message ?: "Stopped." }
+            finally { if (gatt === g) g.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_BALANCED) }
+            WatchState.log("Send to watch: $result")
+            stop(result)
+        }
+        sending = job
+        job.invokeOnCompletion { sending = null }
+        job.start()
+    }
+
+    fun cancelFile() { sending?.cancel(kotlinx.coroutines.CancellationException("Stopped. The watch keeps its old face.")) }
+
+    private var cameraOnAt = 0L
+    fun cameraMode(on: Boolean): Boolean {
+        if (on) cameraOnAt = System.currentTimeMillis()
+        return send(Protocol.cameraMode(on), if (on) "Camera mode ON" else "Camera mode OFF")
+    }
+
+    // ---------- blood pressure: one measurement started from the phone ----------
+    private var bpStart = 0L
+    private val BP_SECONDS = 60
+
+    fun measureBp(on: Boolean) {
+        if (!on) { finishBp("Stopped."); return }
+        if (!send(Protocol.bloodPressure(true), "Blood pressure")) { WatchState.set { it.copy(bpNote = "Watch not connected.") }; return }
+        bpStart = System.currentTimeMillis()
+        lastLiveBp = "" to 0L   // the same result as last time is still a new measurement
+        WatchState.set { it.copy(measuringBp = true, bpSecondsLeft = BP_SECONDS, bpNote = null) }
+        main.removeCallbacks(bpTick); main.postDelayed(bpTick, 1000)
+    }
+
+    private val bpTick = object : Runnable {
+        override fun run() {
+            if (!WatchState.ui.value.measuringBp) return
+            val left = BP_SECONDS - ((System.currentTimeMillis() - bpStart) / 1000).toInt()
+            if (left <= 0) { finishBp("No result from the watch. Start it on the watch instead – the result appears here after sync."); fetchActivity(); return }
+            WatchState.set { it.copy(bpSecondsLeft = left) }
+            main.postDelayed(this, 1000)
+        }
+    }
+
+    private fun finishBp(note: String) {
+        main.removeCallbacks(bpTick)
+        if (writeChar != null) send(Protocol.bloodPressure(false))
+        WatchState.set { it.copy(measuringBp = false, bpSecondsLeft = 0, bpNote = note) }
+    }
+
+    /** Sent on its own, and with the other settings only while it's on, because it isn't proven on this watch. */
+    fun syncWater() = send(Protocol.water(prefs.waterOn, prefs.waterStart / 60, prefs.waterStart % 60,
+        prefs.waterEnd / 60, prefs.waterEnd % 60, prefs.waterInterval), "Water reminder")
+
+    /** Replaces the contacts on the watch. Only on the user's request, never as part of a sync. */
+    fun sendContacts(list: List<WatchContact>, sos: Int): Boolean {
+        if (WatchState.ui.value.conn != Conn.CONNECTED || writeChar == null) return false
+        send(Protocol.contactCount(sos, list.size), "Contacts (${list.size})")
+        list.forEachIndexed { i, c -> send(Protocol.contactName(i, c.name)); send(Protocol.contactNumber(i, c.number)) }
+        return true
+    }
 
     fun reboot() = send(Protocol.reboot(), "Reboot watch")
 

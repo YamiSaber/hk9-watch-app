@@ -15,20 +15,21 @@ object Feedback {
 
     /**
      * Makes a log safe to post publicly. Removed: notification and call frames (message text,
-     * caller names), the weather city frame, raw continuation chunks that may carry the rest of
+     * caller names), contacts sent to the watch, the weather city frame, raw continuation chunks that may carry the rest of
      * a long message, and any line quoting a notification. Masked: Bluetooth addresses, phone
      * numbers and e-mail addresses.
      */
     fun clean(lines: List<String>): List<String> {
         val mac = Regex("([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}")
         val notifFrame = Regex("TX(\\(raw\\))? AB [0-9A-F]{2} [0-9A-F]{2} FF 72")
+        val contactFrame = Regex("TX(\\(raw\\))? AB [0-9A-F]{2} [0-9A-F]{2} FF A[23]")   // names and phone numbers
         val cityFrame = Regex("TX(\\(raw\\))? EA [0-9A-F]{2} [0-9A-F]{2} FF 7E 01")
         // A raw write that doesn't start a frame is the tail of a long one (possibly a message).
         val tailChunk = Regex("TX\\(raw\\) (?!AB |EA )[0-9A-F]{2}")
         val phone = Regex("\\+?\\d[\\d \\-]{7,}\\d")
         val email = Regex("[\\w.+-]+@[\\w-]+\\.[\\w.]+")
         return lines.filterNot {
-            notifFrame.containsMatchIn(it) || cityFrame.containsMatchIn(it) || tailChunk.containsMatchIn(it) ||
+            notifFrame.containsMatchIn(it) || contactFrame.containsMatchIn(it) || cityFrame.containsMatchIn(it) || tailChunk.containsMatchIn(it) ||
                 it.contains("Notification:", ignoreCase = true) || it.contains("Incoming call", ignoreCase = true)
         }.map { line ->
             var l = mac.replace(line, "XX:XX:XX:XX:XX:XX")

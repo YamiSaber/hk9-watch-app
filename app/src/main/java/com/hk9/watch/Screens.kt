@@ -330,9 +330,14 @@ private fun MorningReport(st: UiState, daily: IntArray, prefs: Prefs) {
     val night = remember(st.history) {
         WatchState.dayPoints(WatchState.display(st.history), { it.bpm?.takeIf { b -> b in 20..250 } }, 0).filter { it.first < 8f }.minOfOrNull { it.second }
     }
+    val slept = remember(st.sleep) { WatchState.lastNight(st.sleep) }
     val w = st.weather
     val left = WatchState.batteryHoursLeft(prefs, st.battery)
     Section("Morning report") {
+        ReportLine("😴", slept?.let {
+            val tf = SimpleDateFormat("HH:mm", Locale.getDefault())
+            "Slept ${fmtMinutes(it.asleep)}, ${tf.format(Date(it.start))} – ${tf.format(Date(it.end))} (deep ${fmtMinutes(it.deep)})"
+        } ?: "No sleep from last night yet")
         ReportLine("👣", if (yesterday == 0) "No steps saved for yesterday"
             else "Yesterday: %,d steps%s".format(yesterday, if (yesterday >= prefs.stepGoal) " – goal reached ✓" else " (goal %,d)".format(prefs.stepGoal)))
         if (night != null) ReportLine("❤️", "Lowest heart rate overnight: $night bpm")
@@ -646,7 +651,7 @@ fun HealthScreen(prefs: Prefs, startMetric: Int = 0) {
                     }
                     Spacer(Modifier.weight(1f))
                     if (range == 0) {
-                        IconButton(onClick = { daysAgo = (daysAgo + 1).coerceAtMost(59) }) {
+                        IconButton(onClick = { daysAgo = (daysAgo + 1).coerceAtMost(WatchState.oldestDay(st.history)) }) {
                             Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "Previous day")
                         }
                         Text(dayLabel, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
@@ -825,8 +830,17 @@ private fun MeasureCard(st: UiState, metric: Int) {
                 st.spo2Note?.let { Hint(it, if (it.startsWith("Result")) Good else Warn) }
             }
             else -> {
-                Text(st.bloodPressure?.let { "$it mmHg" } ?: "–", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = PressureColor)
-                Hint("Start a blood-pressure measurement on the watch itself; the result appears here.")
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (st.measuringBp) PulseDot(PressureColor)
+                    Column(Modifier.weight(1f)) {
+                        Text(if (st.measuringBp) "Measuring…" else st.bloodPressure?.let { "$it mmHg" } ?: "–",
+                            fontSize = 22.sp, fontWeight = FontWeight.Bold, color = PressureColor)
+                        if (st.measuringBp) Hint("up to ${st.bpSecondsLeft} s · sit still, arm at heart height")
+                    }
+                    Button(onClick = { svc()?.measureBp(!st.measuringBp) }) { Text(if (st.measuringBp) "Stop" else "Start") }
+                }
+                st.bpNote?.let { Hint(it, if (it.startsWith("Result")) Good else Warn) }
+                Hint("You can also start it on the watch; the result appears here.")
             }
         }
         if (metric == 1 && st.measuringHr) LinearProgressIndicator(

@@ -20,6 +20,10 @@ object Protocol {
     val SERVICE: UUID = UUID.fromString("6e400001-b5a3-f393-e0a9-e50e24dcca9e")
     val CHAR_WRITE: UUID = UUID.fromString("6e400002-b5a3-f393-e0a9-e50e24dcca9e")
     val CHAR_NOTIFY: UUID = UUID.fromString("6e400003-b5a3-f393-e0a9-e50e24dcca9e")
+    /** File channel for one-file watch faces, and the SiFli channel for packages (faces and apps). */
+    val FILE_WRITE: UUID = UUID.fromString("6e400012-b5a3-f393-e0a9-e50e24dcca9e")
+    val FILE_NOTIFY: UUID = UUID.fromString("6e400013-b5a3-f393-e0a9-e50e24dcca9e")
+    val SIFLI_DATA: UUID = UUID.fromString("00000000-0000-0200-6473-5f696c666973")
     val CCCD: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
 
     // ---- Commands (phone -> watch) ----
@@ -61,6 +65,19 @@ object Protocol {
     const val SRC_SKYPE = 0x08
     const val SRC_WEIBO = 0x13
     const val SRC_KAKAO = 0x14
+
+    /**
+     * Icons only some watches have (fbiego/dt78, chronos.md). A watch that doesn't know a code shows
+     * nothing at all, so each one is used only after the user tested it and turned it on. Until then
+     * these apps use [fallback].
+     */
+    enum class ExtraIcon(val label: String, val code: Int, val fallback: Int, vararg val packages: String) {
+        TELEGRAM("Telegram", 0x18, SRC_MESSAGE, "org.telegram.messenger", "org.telegram.messenger.web", "org.thunderdog.challegram"),
+        GMAIL("Gmail", 0x0b, SRC_MESSAGE, "com.google.android.gm"),
+        SNAPCHAT("Snapchat", 0x1a, SRC_MESSAGE, "com.snapchat.android"),
+        TIKTOK("TikTok", 0x1d, SRC_MESSAGE, "com.zhiliaoapp.musically", "com.ss.android.ugc.trill"),
+        WHATSAPP_BUSINESS("WhatsApp Business", 0x20, SRC_WHATSAPP, "com.whatsapp.w4b"),
+    }
 
     // ---- Reports (watch -> phone) ----
     const val RPT_FIND_PHONE = 0x7d
@@ -208,6 +225,38 @@ object Protocol {
     fun batteryRequest() = frame(RPT_BATTERY, 0x01)
 
     fun spo2Single(on: Boolean) = frame(CMD_SPO2_SINGLE, byteArrayOf(if (on) 1 else 0))
+
+    /** Blood pressure, one measurement (fbiego/dt78: 31 21). The watch answers with 31 21 [upper] [lower]. */
+    fun bloodPressure(on: Boolean) = frame(byteArrayOf(0x31, 0x21), byteArrayOf(if (on) 1 else 0))
+
+    /** Drink reminder, same layout as [sedentary] (chronos-esp32, command 53). */
+    fun water(on: Boolean, sh: Int, sm: Int, eh: Int, em: Int, intervalMin: Int) =
+        frame(0x53, if (on) 1 else 0, sh, sm, eh, em, intervalMin.coerceIn(15, 240))
+
+    // Contacts (fbiego/DT78-App-Android and chronos-esp32): first how many there are, then name and number of each.
+    fun contactCount(sos: Int, count: Int) = frame(0xA5, sos, count)
+    fun contactName(i: Int, name: String): ByteArray {
+        val b = cleanText(name).toByteArray(Charsets.UTF_8)
+        return frame(byteArrayOf(0xA2.toByte(), i.toByte()), if (b.size > 30) cutUtf8(b, 30) else b)
+    }
+    /** Two digits per byte with the second one first; "+" is sent as A, and an odd last digit gets a 0 that the length leaves out. */
+    fun contactNumber(i: Int, number: String): ByteArray {
+        val n = number.replace('+', 'A').let { if (it.length % 2 == 0) it else it + "0" }
+        val packed = ByteArray(n.length / 2) { k -> "${n[k * 2 + 1]}${n[k * 2]}".toInt(16).toByte() }
+        return frame(byteArrayOf(0xA3.toByte(), i.toByte()), byteArrayOf(number.length.toByte()) + packed)
+    }
+
+    /** Faster link while a file is being sent (andrewr8712/hk11-custom-watchfaces). */
+    fun fastTransfer(on: Boolean) = frame(0x87, if (on) 1 else 0)
+    /** Tells the watch a face is coming (0), arrived (1) or failed (2). */
+    fun faceState(state: Int) = ByteArray(12).also { it[0] = 0xb0.toByte(); it[11] = state.toByte() }
+
+    /** Reminder at a fixed time: kind 0 exercise, 1 medicine, 2 reading. Every day (same day bits as the alarms). */
+    fun timedReminder(kind: Int, on: Boolean, hour: Int, minute: Int) =
+        frame(byteArrayOf(0x9E.toByte(), kind.toByte()), byteArrayOf(0, if (on) 1 else 0, hour.toByte(), minute.toByte(), 0x7f))
+    /** Which reminders are on. Always the complete set: a missing one is switched off. */
+    fun reminderMask(move: Boolean, water: Boolean, timed: List<Boolean>): ByteArray =
+        frame(0xA0, (if (move) 1 else 0) or (if (water) 2 else 0) or timed.withIndex().sumOf { (i, on) -> if (on) 0x10 shl i else 0 }, 0x10)
 
     fun cameraMode(on: Boolean) = frame(CMD_CAMERA_MODE, if (on) 1 else 0)
 
@@ -360,8 +409,17 @@ object Protocol {
 
     fun endCall() = notification(SRC_STOP_CALL, "", false)
 
-    /** Map an Android package to the watch's notification icon. */
-    fun sourceFor(pkg: String): Int = when {
+    /**
+     * Map an Android package to the watch's notification icon. [extra] = names of the [ExtraIcon]s that work
+     * on this watch. [swapFacebook]: sources disagree on which of 0x10 and 0x11 is Facebook and which Messenger.
+     */
+    fun sourceFor(pkg: String, extra: Set<String> = emptySet(), swapFacebook: Boolean = false): Int {
+        ExtraIcon.entries.firstOrNull { pkg in it.packages }?.let { return if (it.name in extra) it.code else it.fallback }
+        val src = baseSource(pkg)
+        return if (!swapFacebook) src else when (src) { SRC_MESSENGER -> SRC_FACEBOOK; SRC_FACEBOOK -> SRC_MESSENGER; else -> src }
+    }
+
+    private fun baseSource(pkg: String): Int = when {
         pkg.contains("whatsapp") -> SRC_WHATSAPP
         pkg == "com.facebook.orca" -> SRC_MESSENGER
         pkg.contains("instagram") -> SRC_INSTAGRAM
@@ -417,7 +475,11 @@ object Protocol {
         data class ConnectAccepted(val code: Int) : Report()
         /** 0 = play/pause, 1 = previous, 2 = next (fbiego/dt78; codes 0x99 / 0x9D) */
         data class Music(val action: Int, val variant: Int) : Report()
+        /** Music volume 0–100 set on the watch (chronos-esp32: 99 80 A0 level). */
+        data class Volume(val level: Int) : Report()
         data class Camera(val on: Boolean) : Report()
+        /** The watch asks to change between the front and back camera. */
+        object CameraFlip : Report()
         data class BloodPressure(val sys: Int, val dia: Int) : Report()
         /** One sleep stage: type 1 = light, 2 = deep (as the DT78 app reads it); other values = awake. */
         data class SleepSegment(val time: Calendar, val type: Int, val minutes: Int) : Report()
@@ -444,6 +506,9 @@ object Protocol {
         if (u(v[0]) == 0xEA) {
             return when {
                 c1 == 0x0B && c2 == 0x02 -> Report.Heartbeat
+                // Camera messages of newer WearFit watches (VeriBotOfficial/Plum-Watch research notes).
+                c1 == 0x15 && (c2 == 0x02 || c2 == 0x01 && arg(0) == 2) -> Report.CameraFlip
+                c1 == 0x15 && c2 == 0x01 && arg(0) == 1 -> Report.Camera(true)
                 // reply payload e.g. 01 01 70 01 C0 01 -> 368 x 448 (little-endian u16)
                 // reply ends with width, height as little-endian u16: HK9 sends 01 9A 01 EE 01 -> 410 x 494
                 c1 == 0x14 && c2 == 0x01 && a.size >= 4 -> {
@@ -469,7 +534,7 @@ object Protocol {
                 "%d.%02d".format(arg(0), arg(1)) + if (a.size > 4) " (model ${arg(3) * 256 + arg(4)})" else ""
             )
             0xE0 -> Report.ConnectAccepted(arg(0))
-            0x99, 0x9D -> Report.Music(arg(0), c1)
+            0x99, 0x9D -> if (c1 == 0x99 && arg(0) == 0xA0 && a.size >= 2) Report.Volume(arg(1).coerceAtMost(100)) else Report.Music(arg(0), c1)
             CMD_CAMERA_MODE -> Report.Camera(arg(0) == 1)
             else -> when ((c1 shl 8) or c2) {
                 RPT_FITNESS -> Report.StepsTotal(arg(1) * 256 + arg(2))
